@@ -5,6 +5,7 @@ slint::include_modules!();
 
 mod app;
 mod popup;
+mod settings_ui;
 mod tray;
 #[cfg(test)]
 mod test_ui;
@@ -41,7 +42,8 @@ fn main() {
         Mode::InstallService => done("установка службы", install::install_service()),
         Mode::UninstallService => done("удаление службы", install::uninstall_service()),
         Mode::RestartService => done("перезапуск службы", install::restart_service()),
-        Mode::Tray | Mode::Settings => app::run(),
+        Mode::Tray => app::run(false),
+        Mode::Settings => app::run(true),
         Mode::Uninstall => {}
     }
 }

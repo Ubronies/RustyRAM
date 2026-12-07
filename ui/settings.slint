@@ -1,0 +1,496 @@
+// Окно настроек в стиле Windows 11: меню слева, карточки справа. Всё применяется сразу, без «Сохранить».
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Label, Caption, Card, Toggle, Check, Button, Segmented, Slider, Link, Bar, Field, InfoBar } from "controls.slint";
+
+export struct AreaRow { title: string, text: string, checked: bool, enabled: bool, hint: string }
+export struct ProcItem { pid: int, name: string, mb: string, leak: bool }
+
+// Значения настроек: Rust пишет их при открытии и читает целиком на каждое `changed`.
+export global Cfg {
+    in property <string> version;
+
+    // Обзор
+    in property <float> ram;
+    in property <string> ram-text;
+    in property <float> commit;
+    in property <string> commit-text;
+    in property <string> cache-text;
+    in property <string> freed-text;
+
+    // Процессы
+    in property <[ProcItem]> procs;
+    callback trim(int);
+
+    // Очистка: 0 — быстрая, 1 — глубокая, 2 — свой набор
+    in property <int> preset;
+    in property <[AreaRow]> areas;
+    in property <bool> busy;
+    in property <string> clean-note;
+    callback set-preset(int);
+    callback toggle-area(int);
+    callback clean-now();
+
+    // Автоочистка этой программы
+    in-out property <bool> auto-on;
+    in-out property <float> threshold;
+    in-out property <float> cooldown;
+    in-out property <float> every;
+    in-out property <bool> fullscreen;
+    in-out property <string> hotkey;
+    in property <string> hotkey-error;
+    in-out property <bool> notify;
+    in-out property <bool> autostart;
+    callback changed();
+
+    // Служба: 0 — проверяю, 1 — работает, 2 — не установлена, 3 — устарела, 4 — не отвечает, 5 — устанавливаю
+    in property <int> svc;
+    in property <bool> admin;
+    in property <bool> svc-cfg-loaded;
+    in-out property <bool> svc-auto-on;
+    in-out property <float> svc-threshold;
+    in-out property <float> svc-cooldown;
+    in-out property <float> svc-every;
+    in-out property <int> svc-preset;
+    in property <string> svc-note;
+    in property <string> svc-log;
+    callback svc-changed();
+    callback install();
+    callback uninstall();
+    callback open-log();
+
+    // О программе
+    in property <string> update-status;
+    in property <bool> update-busy;
+    in property <bool> can-install;
+    callback check-updates();
+    callback install-start();
+    callback open-url(string);
+}
+
+component NavItem inherits Rectangle {
+    in property <string> glyph;
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked();
+    height: 36px;
+    border-radius: Theme.radius-control;
+    background: selected ? Theme.selected : t.has-hover ? Theme.subtle : transparent;
+    accessible-role: button;
+    accessible-label: text;
+    Rectangle { x: 0; width: 3px; height: selected ? 16px : 0; border-radius: 1.5px; background: Theme.accent; }
+    HorizontalLayout {
+        padding-left: 14px;
+        spacing: 12px;
+        Text { text: glyph; font-family: Theme.icons; font-size: 16px; color: Theme.text; vertical-alignment: center; width: 18px; }
+        Label { text: root.text; }
+    }
+    t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// Строка карточки: заголовок, пояснение и элемент управления справа.
+component Row inherits Rectangle {
+    in property <string> title;
+    in property <string> hint;
+    in property <length> indent;
+    // Slint не растит строку под перенесённый текст внутри карточки: меряем сами по настоящей ширине колонки
+    min-height: max(56px, tl.preferred-height + (root.hint != "" ? m.preferred-height + 2px : 0px) + 20px);
+    m := Caption { text: root.hint; visible: false; x: 0; y: 0; width: tc.width; }
+    HorizontalLayout {
+        padding-left: 16px + root.indent;
+        padding-right: 16px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 16px;
+        tc := VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 2px;
+            tl := Label { text: root.title; wrap: word-wrap; }
+            if root.hint != "": Caption { text: root.hint; }
+        }
+        VerticalLayout { alignment: center; @children }
+    }
+}
+
+component Sep inherits Rectangle { height: 1px; background: Theme.separator; }
+
+component Section inherits Text {
+    color: Theme.text;
+    font-family: Theme.display-font;
+    font-size: Theme.body-strong;
+    font-weight: 600;
+}
+
+// Ползунок с числом справа; `zero` — что писать вместо 0.
+component Amount inherits HorizontalLayout {
+    in-out property <float> value;
+    in property <float> minimum;
+    in property <float> maximum;
+    in property <float> step: 1;
+    in property <string> unit;
+    in property <string> zero;
+    in property <bool> enabled: true;
+    callback released();
+    spacing: 12px;
+    Slider {
+        width: 200px;
+        minimum: root.minimum; maximum: root.maximum; step: root.step;
+        enabled: root.enabled;
+        value <=> root.value;
+        released => { root.released(); }
+    }
+    Label {
+        width: 64px;
+        text: root.value == 0 && root.zero != "" ? root.zero : "\{round(root.value)} \{root.unit}";
+        opacity: root.enabled ? 1 : 0.45;
+    }
+}
+
+component Meter inherits VerticalLayout {
+    in property <string> title;
+    in property <string> value;
+    in property <float> share;
+    in property <string> hint;
+    padding: 16px;
+    spacing: 8px;
+    HorizontalLayout {
+        Label { text: root.title; horizontal-stretch: 1; }
+        Label { text: root.value; font-weight: 600; }
+    }
+    Bar { value: root.share; tint: root.share >= 0.9 ? Theme.red : root.share >= 0.8 ? Theme.orange : Theme.accent; }
+    if root.hint != "": Caption { text: root.hint; }
+}
+
+component OverviewPage inherits VerticalLayout {
+    spacing: 8px;
+    Card {
+        VerticalLayout {
+            Meter { title: "Физическая память"; value: Cfg.ram-text; share: Cfg.ram; }
+            Sep {}
+            Meter {
+                title: "Выделено / Предел";
+                value: Cfg.commit-text;
+                share: Cfg.commit;
+                hint: "Сколько памяти программы попросили у Windows, и сколько она может дать вместе с файлом подкачки.";
+            }
+            Sep {}
+            Row { title: "Системный кэш"; hint: "Файлы, которые Windows держит в памяти на случай, если они снова понадобятся."; Label { text: Cfg.cache-text; font-weight: 600; } }
+        }
+    }
+    Card {
+        Row {
+            title: "Всего освобождено";
+            hint: Cfg.clean-note != "" ? Cfg.clean-note : "За всё время работы RustyRAM на этом компьютере.";
+            HorizontalLayout {
+                spacing: 16px;
+                Label { text: Cfg.freed-text; font-weight: 600; }
+                Button { primary: true; text: Cfg.busy ? "Очищаю…" : "Очистить"; enabled: !Cfg.busy; clicked => { Cfg.clean-now(); } }
+            }
+        }
+    }
+}
+
+component ProcessesPage inherits VerticalLayout {
+    spacing: 8px;
+    Caption { text: "Ваши программы, у которых больше всего памяти. «Поджать» отдаёт неиспользуемую память программы системе — программа продолжит работать."; }
+    Card {
+        VerticalLayout {
+            padding-top: 4px;
+            padding-bottom: 4px;
+            for p[i] in Cfg.procs: VerticalLayout {
+                if i > 0: Sep {}
+                HorizontalLayout {
+                    height: 40px;
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 12px;
+                    Label { text: p.name; overflow: elide; horizontal-stretch: 1; }
+                    if p.leak: Text {
+                        text: "\u{E7BA}";
+                        font-family: Theme.icons;
+                        font-size: 14px;
+                        color: Theme.orange;
+                        vertical-alignment: center;
+                        accessible-role: text;
+                        accessible-label: "Растёт уже час — похоже на утечку памяти";
+                    }
+                    if p.leak: Caption { text: "растёт"; color: Theme.orange; vertical-alignment: center; wrap: no-wrap; }
+                    Label { text: p.mb; width: 90px; horizontal-alignment: right; }
+                    Link { text: "Поджать"; vertical-alignment: center; clicked => { Cfg.trim(p.pid); } }
+                }
+            }
+        }
+    }
+}
+
+component CleaningPage inherits VerticalLayout {
+    spacing: 8px;
+    Card {
+        Row {
+            title: "Что чистить";
+            hint: "Быстрая — почти без замедления после очистки. Глубокая — освобождает больше, но кэш файлов придётся набирать заново.";
+            Segmented {
+                options: ["Быстрая", "Глубокая", "Свой набор"];
+                controlled: true;
+                selected: Cfg.preset;
+                disabled: [false, false, true];
+                changed(i) => { Cfg.set-preset(i); }
+            }
+        }
+    }
+    Card {
+        VerticalLayout {
+            for a[i] in Cfg.areas: VerticalLayout {
+                if i > 0: Sep {}
+                HorizontalLayout {
+                    padding: 12px;
+                    padding-left: 16px;
+                    spacing: 12px;
+                    Check {
+                        on: a.checked;
+                        enabled: a.enabled;
+                        label: a.title;
+                        toggled => { Cfg.toggle-area(i); }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        alignment: center;
+                        Label { text: a.title; opacity: a.enabled ? 1 : 0.6; }
+                        Caption { text: a.text; }
+                        if a.hint != "": Caption { text: a.hint; color: Theme.orange; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component AutoPage inherits VerticalLayout {
+    spacing: 8px;
+    Section { text: "Эта программа"; }
+    Card {
+        VerticalLayout {
+            Row {
+                title: "Чистить автоматически";
+                hint: "Пока RustyRAM запущена. Чистит то, что выбрано в «Очистке».";
+                Toggle { on: Cfg.auto-on; toggled(v) => { Cfg.auto-on = v; Cfg.changed(); } }
+            }
+            Sep {}
+            Row {
+                title: "Когда занято больше";
+                indent: 20px;
+                Amount { value <=> Cfg.threshold; minimum: 50; maximum: 99; unit: "%"; enabled: Cfg.auto-on; released => { Cfg.changed(); } }
+            }
+            Sep {}
+            Row {
+                title: "Но не чаще, чем раз в";
+                indent: 20px;
+                Amount { value <=> Cfg.cooldown; minimum: 1; maximum: 60; unit: "мин"; enabled: Cfg.auto-on; released => { Cfg.changed(); } }
+            }
+            Sep {}
+            Row {
+                title: "И просто каждые";
+                indent: 20px;
+                Amount { value <=> Cfg.every; minimum: 0; maximum: 240; step: 5; unit: "мин"; zero: "нет"; enabled: Cfg.auto-on; released => { Cfg.changed(); } }
+            }
+            Sep {}
+            Row {
+                title: "Не чистить, пока открыта игра или видео на весь экран";
+                indent: 20px;
+                Toggle { on: Cfg.fullscreen; enabled: Cfg.auto-on; toggled(v) => { Cfg.fullscreen = v; Cfg.changed(); } }
+            }
+        }
+    }
+    Card {
+        VerticalLayout {
+            Row {
+                title: "Горячая клавиша очистки";
+                hint: Cfg.hotkey-error != "" ? Cfg.hotkey-error : "Например, Ctrl+F1 или Ctrl+Shift+M. Пусто — без клавиши.";
+                Field {
+                    width: 180px;
+                    text: Cfg.hotkey;
+                    placeholder: "Ctrl+F1";
+                    accepted(t) => { Cfg.hotkey = t; Cfg.changed(); }
+                }
+            }
+            Sep {}
+            Row {
+                title: "Сообщать, сколько освобождено";
+                Toggle { on: Cfg.notify; toggled(v) => { Cfg.notify = v; Cfg.changed(); } }
+            }
+            Sep {}
+            Row {
+                title: "Запускать при входе в Windows";
+                Toggle { on: Cfg.autostart; toggled(v) => { Cfg.autostart = v; Cfg.changed(); } }
+            }
+        }
+    }
+    if Cfg.svc == 1: Section { text: "Служба — для всего компьютера"; }
+    if Cfg.svc == 1: Caption {
+        text: Cfg.admin ? "Служба чистит сама, даже когда никто не вошёл. Пока у кого-то открыта игра на весь экран, она ждёт."
+            : "Эти настройки может менять только администратор.";
+    }
+    if Cfg.svc == 1 && Cfg.svc-cfg-loaded: Card {
+        VerticalLayout {
+            Row {
+                title: "Служба чистит автоматически";
+                Toggle { on: Cfg.svc-auto-on; enabled: Cfg.admin; toggled(v) => { Cfg.svc-auto-on = v; Cfg.svc-changed(); } }
+            }
+            Sep {}
+            Row {
+                title: "Что чистит служба";
+                indent: 20px;
+                Segmented {
+                    options: ["Быстрая", "Глубокая", "Свой набор"];
+                    controlled: true;
+                    selected: Cfg.svc-preset;
+                    disabled: [false, false, true];
+                    enabled: Cfg.admin && Cfg.svc-auto-on;
+                    changed(i) => { Cfg.svc-preset = i; Cfg.svc-changed(); }
+                }
+            }
+            Sep {}
+            Row {
+                title: "Когда занято больше";
+                indent: 20px;
+                Amount { value <=> Cfg.svc-threshold; minimum: 50; maximum: 99; unit: "%"; enabled: Cfg.admin && Cfg.svc-auto-on; released => { Cfg.svc-changed(); } }
+            }
+            Sep {}
+            Row {
+                title: "Но не чаще, чем раз в";
+                indent: 20px;
+                Amount { value <=> Cfg.svc-cooldown; minimum: 1; maximum: 60; unit: "мин"; enabled: Cfg.admin && Cfg.svc-auto-on; released => { Cfg.svc-changed(); } }
+            }
+            Sep {}
+            Row {
+                title: "И просто каждые";
+                indent: 20px;
+                Amount { value <=> Cfg.svc-every; minimum: 0; maximum: 240; step: 5; unit: "мин"; zero: "нет"; enabled: Cfg.admin && Cfg.svc-auto-on; released => { Cfg.svc-changed(); } }
+            }
+        }
+    }
+    if Cfg.svc-note != "": Caption { text: Cfg.svc-note; color: Theme.orange; }
+}
+
+component ServicePage inherits VerticalLayout {
+    spacing: 8px;
+    Caption {
+        text: "Служба работает от имени системы и чистит память всего компьютера: списки ожидания, кэш файлов, программы других пользователей. Без неё RustyRAM чистит только ваши программы.";
+    }
+    Card {
+        VerticalLayout {
+            Row {
+                title: Cfg.svc == 1 ? "Служба работает" : Cfg.svc == 2 ? "Служба не установлена" : Cfg.svc == 3 ? "Служба устарела"
+                    : Cfg.svc == 4 ? "Служба не отвечает" : Cfg.svc == 5 ? "Подождите…" : "Проверяю службу…";
+                hint: Cfg.svc == 3 ? "Её версия не подходит к этой программе — обновите её." : Cfg.svc == 4 ? "Она установлена, но не ответила за 2 секунды. Попробуйте переустановить." : "";
+                HorizontalLayout {
+                    spacing: 8px;
+                    if Cfg.svc == 2 || Cfg.svc == 3 || Cfg.svc == 4: Button {
+                        glyph: "\u{EA18}";
+                        primary: Cfg.svc == 2;
+                        text: Cfg.svc == 2 ? "Установить службу" : "Переустановить";
+                        clicked => { Cfg.install(); }
+                    }
+                    if Cfg.svc == 1 || Cfg.svc == 3 || Cfg.svc == 4: Button { glyph: "\u{EA18}"; text: "Удалить службу"; clicked => { Cfg.uninstall(); } }
+                }
+            }
+            Sep {}
+            Row {
+                title: "Журнал службы";
+                hint: Cfg.svc-log;
+                Button { text: "Показать"; glyph: "\u{E838}"; clicked => { Cfg.open-log(); } }
+            }
+        }
+    }
+    if Cfg.svc-note != "": Caption { text: Cfg.svc-note; color: Theme.orange; }
+}
+
+component AboutPage inherits VerticalLayout {
+    spacing: 8px;
+    Card {
+        VerticalLayout {
+            Row {
+                title: "RustyRAM " + Cfg.version;
+                hint: Cfg.update-status != "" ? Cfg.update-status : "Очистка памяти для Windows 10 и 11. Свободная программа, лицензия MIT.";
+                Button { text: Cfg.update-busy ? "Проверяю…" : "Проверить обновления"; enabled: !Cfg.update-busy; clicked => { Cfg.check-updates(); } }
+            }
+            if Cfg.can-install: Sep {}
+            if Cfg.can-install: Row {
+                title: "Установить в «Пуск»";
+                hint: "Скопировать программу к себе и добавить в меню «Пуск». Права администратора не нужны.";
+                Button { text: "Установить"; clicked => { Cfg.install-start(); } }
+            }
+            Sep {}
+            Row {
+                title: "Исходный код и релизы";
+                hint: "github.com/Ubronies/RustyRAM";
+                Button { text: "Открыть"; glyph: "\u{E8A7}"; clicked => { Cfg.open-url("https://github.com/Ubronies/RustyRAM"); } }
+            }
+        }
+    }
+    Caption { text: "Идея — Mem Reduct (henrypp). Переписано с нуля на Rust."; }
+}
+
+export component SettingsWindow inherits Window {
+    title: "RustyRAM — настройки";
+    icon: @image-url("assets/icon.ico");
+    preferred-width: 880px;
+    preferred-height: 640px;
+    min-width: 720px;
+    min-height: 480px;
+    // Mica видна сквозь прозрачный фон; без неё — своя подложка
+    in property <bool> mica;
+    background: mica ? transparent : Theme.backdrop;
+    default-font-family: Theme.font;
+    in-out property <int> page;
+    callback page-changed(int);
+
+    HorizontalLayout {
+        VerticalLayout {
+            width: 240px;
+            padding: 12px;
+            spacing: 4px;
+            HorizontalLayout {
+                padding: 8px;
+                padding-bottom: 16px;
+                spacing: 10px;
+                Text { text: "\u{E964}"; font-family: Theme.icons; font-size: 24px; color: Theme.accent; vertical-alignment: center; }
+                Text { text: "RustyRAM"; color: Theme.text; font-family: Theme.display-font; font-size: Theme.display; font-weight: 600; }
+            }
+            for n[i] in [
+                { g: "\u{E9D9}", t: "Обзор" },
+                { g: "\u{E9F5}", t: "Процессы" },
+                { g: "\u{EC4A}", t: "Очистка" },
+                { g: "\u{E916}", t: "Автоочистка" },
+                { g: "\u{EA18}", t: "Служба" },
+                { g: "\u{E946}", t: "О программе" },
+            ]: NavItem {
+                glyph: n.g; text: n.t; selected: root.page == i;
+                clicked => { root.page = i; root.page-changed(i); }
+            }
+            Rectangle {}
+            Caption { text: "Версия " + Cfg.version; horizontal-alignment: left; }
+        }
+        ScrollView {
+            VerticalLayout {
+                padding: 24px;
+                padding-left: 12px;
+                spacing: 16px;
+                alignment: start;
+                Text {
+                    text: root.page == 0 ? "Обзор" : root.page == 1 ? "Процессы" : root.page == 2 ? "Очистка"
+                        : root.page == 3 ? "Автоочистка" : root.page == 4 ? "Служба" : "О программе";
+                    color: Theme.text; font-family: Theme.display-font; font-size: Theme.title; font-weight: 600;
+                }
+                if root.page == 0: OverviewPage {}
+                if root.page == 1: ProcessesPage {}
+                if root.page == 2: CleaningPage {}
+                if root.page == 3: AutoPage {}
+                if root.page == 4: ServicePage {}
+                if root.page >= 5: AboutPage {}
+            }
+        }
+    }
+}

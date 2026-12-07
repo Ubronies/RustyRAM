@@ -102,7 +102,7 @@ impl Settings {
     pub fn save(&self) -> io::Result<()> { self.save_to(&Self::path()) }
     pub fn load_from(p: &Path) -> Settings { load::<Settings>(p).clamped() }
     pub fn save_to(&self, p: &Path) -> io::Result<()> { save(self, p) }
-    fn clamped(mut self) -> Settings {
+    pub fn clamped(mut self) -> Settings {
         self.auto = self.auto.clamped();
         self.warn_pct = self.warn_pct.clamp(10, 99);
         self.danger_pct = self.danger_pct.clamp(self.warn_pct, 99);

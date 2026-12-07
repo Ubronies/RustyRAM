@@ -2,7 +2,6 @@
 //! а программа отдаёт память окна системе (смешно было бы чистильщику памяти её держать).
 use crate::app::{self, Shared};
 use crate::{Popup, ProcRow, Theme};
-use rustyram::svc_client::{Conn, SvcErr, TIMEOUT};
 use rustyram::{clean, history, mem, procs, trayicon, winsys};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::{Cell, RefCell};
@@ -146,7 +145,11 @@ pub fn close() {
     let Some(w) = WIN.with(|w| w.borrow_mut().take()) else { return };
     let _ = w.hide();
     drop(w);
-    // окно умирает в цикле событий чуть позже — поджимаем себя, когда оно уже ушло
+    trim_self_later();
+}
+
+/// Окно умирает в цикле событий чуть позже — поджимаем себя, когда оно уже ушло.
+pub fn trim_self_later() {
     slint::Timer::single_shot(Duration::from_millis(300), || {
         // SAFETY: свой процесс
         unsafe {
@@ -157,7 +160,7 @@ pub fn close() {
 }
 
 /// «1 234 МБ» — тысячи через неразрывный пробел.
-fn fmt_mb(bytes: u64) -> String {
+pub fn fmt_mb(bytes: u64) -> String {
     let s = (bytes / MB).to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
@@ -212,12 +215,7 @@ pub fn cleaned(app: &Shared, text: String) {
 /// Состояние службы спрашиваем в фоне: зависшая служба держала бы окно до 2 с.
 fn check_service() {
     std::thread::spawn(|| {
-        let s = match Conn::open(TIMEOUT) {
-            Ok(c) => (1, c.is_admin()),
-            Err(SvcErr::NotInstalled) => (2, false),
-            Err(SvcErr::Outdated { .. }) => (3, false),
-            Err(_) => (4, false),
-        };
+        let s = app::service_state();
         let _ = slint::invoke_from_event_loop(move || {
             SVC.with(|c| c.set(s));
             app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { refresh(a) });
