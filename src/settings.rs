@@ -86,11 +86,16 @@ impl Default for Settings {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(default)]
 pub struct ServiceConfig {
     pub areas: Areas,
     pub auto: Auto,
+}
+
+/// Служба чистит весь компьютер, в том числе чужие сеансы, — по умолчанию только безопасное.
+impl Default for ServiceConfig {
+    fn default() -> Self { ServiceConfig { areas: Areas::quick(), auto: Auto::default() } }
 }
 
 fn load<T: DeserializeOwned + Default>(p: &Path) -> T {
@@ -129,7 +134,13 @@ impl ServiceConfig {
     pub fn path() -> PathBuf { crate::winsys::known_folder_program_data().join("RustyRAM").join("service.json") }
     pub fn load() -> ServiceConfig { Self::load_from(&Self::path()) }
     pub fn save(&self) -> io::Result<()> { self.save_to(&Self::path()) }
-    pub fn load_from(p: &Path) -> ServiceConfig { let mut c = load::<ServiceConfig>(p); c.auto = c.auto.clamped(); c.areas = c.areas.migrated(); c }
+    pub fn load_from(p: &Path) -> ServiceConfig { 
+        let mut c = load::<ServiceConfig>(p);
+        c.auto = c.auto.clamped();
+        // любой пресет 0.1.x у службы — на быструю: глубокая для всего компьютера должна быть осознанным выбором
+        if c.areas.migrated() != c.areas { c.areas = Areas::quick(); }
+        c
+    }
     pub fn save_to(&self, p: &Path) -> io::Result<()> { save(self, p) }
 }
 
@@ -161,7 +172,7 @@ mod tests {
         assert_eq!(s.hotkey, "Ctrl+F1");
         assert!(s.notify && s.pause_in_fullscreen && s.autostart);
         assert_eq!(s.svc_update_declined, "");
-        assert_eq!(ServiceConfig::default().auto, s.auto);
+        assert_eq!(ServiceConfig::default(), ServiceConfig { areas: Areas::quick(), auto: s.auto }, "служба по умолчанию — быстрая");
     }
 
     #[test]
@@ -192,7 +203,7 @@ mod tests {
         assert_eq!(Settings::load_from(&p).areas, Areas::quick());
         write(&p, r#"{"areas":{"own_ws":true,"all_ws":true,"file_cache":true,"modified":true,"standby":true,"standby_low":true,"registry":true,"combine":true}}"#).unwrap();
         assert_eq!(Settings::load_from(&p).areas, Areas::deep());
-        assert_eq!(ServiceConfig::load_from(&p).areas, Areas::deep());
+        assert_eq!(ServiceConfig::load_from(&p).areas, Areas::quick(), "служба со старым пресетом — на быструю");
         write(&p, r#"{"areas":{"own_ws":true,"standby":true}}"#).unwrap();
         assert_eq!(Settings::load_from(&p).areas, Areas { own_ws: true, standby: true, ..Default::default() });
     }
