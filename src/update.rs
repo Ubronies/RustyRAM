@@ -14,6 +14,8 @@ pub struct Release {
     pub version: String,
     /// ссылка на exe среди файлов релиза
     pub exe_url: Option<String>,
+    /// «sha256:<hex>» этого exe от GitHub
+    pub digest: Option<String>,
 }
 
 /// «v1.2.3» / «1.2» → (1, 2, 3); хвост вроде «-beta» отбрасывается.
@@ -38,11 +40,11 @@ pub fn parse_release(json: &str) -> Option<Release> {
     let tag = v.get("tag_name")?.as_str()?;
     parse_version(tag)?;
     let prefix = format!("https://github.com/{REPO}/releases/download/");
-    let exe_url = v.get("assets")?.as_array()?.iter()
-        .filter_map(|a| a.get("browser_download_url")?.as_str())
-        .find(|u| u.starts_with(&prefix) && u.to_ascii_lowercase().ends_with(".exe"))
-        .map(str::to_string);
-    Some(Release { version: tag.trim_start_matches(['v', 'V']).to_string(), exe_url })
+    let exe = v.get("assets")?.as_array()?.iter()
+        .filter_map(|a| Some((a.get("browser_download_url")?.as_str()?, a.get("digest").and_then(|d| d.as_str()))))
+        .find(|(u, _)| u.starts_with(&prefix) && u.to_ascii_lowercase().ends_with(".exe"));
+    let (exe_url, digest) = exe.map_or((None, None), |(u, d)| (Some(u.to_string()), d.map(str::to_string)));
+    Some(Release { version: tag.trim_start_matches(['v', 'V']).to_string(), exe_url, digest })
 }
 
 /// GET по https через WinHTTP (прокси системы, редиректы сам). Тело ответа целиком; `progress(скачано, всего)`, всего = 0 — размер неизвестен.
@@ -98,6 +100,21 @@ pub fn latest() -> Result<Option<Release>, String> {
 }
 
 fn old_path(exe: &Path) -> PathBuf { exe.with_extension("exe.old") }
+
+/// Скачанное совпадает с дайджестом GitHub («sha256:<hex>»).
+pub fn verify(bytes: &[u8], digest: &str) -> Result<(), String> {
+    let want = digest.strip_prefix("sha256:").ok_or("у файла нет дайджеста sha256")?;
+    let got: String = sha256(bytes)?.iter().map(|b| format!("{b:02x}")).collect();
+    if got.eq_ignore_ascii_case(want) { Ok(()) } else { Err("скачанный файл не совпал с дайджестом GitHub".into()) }
+}
+
+fn sha256(bytes: &[u8]) -> Result<[u8; 32], String> {
+    use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
+    let mut out = [0u8; 32];
+    // SAFETY: псевдохэндл алгоритма, буферы с длинами
+    let st = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, std::ptr::null(), 0, bytes.as_ptr(), bytes.len() as u32, out.as_mut_ptr(), 32) };
+    if st >= 0 { Ok(out) } else { Err(format!("SHA-256: ошибка {st:#x}")) }
+}
 
 /// Новый exe на место `exe`: текущий → `.old` (запущенный exe переименовать можно, удалить — нет).
 pub fn swap_in(exe: &Path, new_bytes: &[u8]) -> Result<(), String> {
@@ -162,5 +179,28 @@ mod tests {
         // мусор вместо exe — программа не тронута
         assert!(swap_in(&exe, b"<html>not found</html>").is_err());
         assert_eq!(std::fs::read(&exe).unwrap(), new);
+    }
+}
+
+#[cfg(test)]
+mod digest_tests {
+    use super::*;
+
+    #[test]
+    fn digest_mismatch_rejected() {
+        // SHA-256 строки «abc»
+        let abc = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(verify(b"abc", abc).is_ok());
+        assert!(verify(b"abc", &abc.to_uppercase().replace("SHA256", "sha256")).is_ok());
+        assert!(verify(b"abd", abc).is_err());
+        assert!(verify(b"abc", "sha256:00").is_err());
+        assert!(verify(b"abc", &abc["sha256:".len()..]).is_err());
+    }
+
+    #[test]
+    fn release_has_digest() {
+        let j = format!(r#"{{"tag_name":"v0.2.0","assets":[
+            {{"browser_download_url":"https://github.com/{REPO}/releases/download/v0.2.0/RustyRAM.exe","digest":"sha256:ab"}}]}}"#);
+        assert_eq!(parse_release(&j).unwrap().digest.as_deref(), Some("sha256:ab"));
     }
 }
