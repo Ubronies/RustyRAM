@@ -1,11 +1,11 @@
 //! Окно настроек: Обзор, Процессы, Очистка, Автоочистка, Служба, О программе. Всё применяется сразу.
 //! Окно живёт, только пока открыто: закрыли — уничтожаем и отдаём память системе, как поп-ап.
 use crate::app::{self, Shared};
-use crate::{AreaRow, Cfg, ProcItem, SettingsWindow, Theme};
+use crate::{AreaRow, Cfg, Pick, ProcItem, SettingsWindow, Theme};
 use rustyram::ipc::{Request, Response};
 use rustyram::settings::{Areas, Auto, Preset, ServiceConfig};
 use rustyram::svc_client::{Conn, TIMEOUT};
-use rustyram::{clean, mem, procs, trayicon, update, winsys};
+use rustyram::{mem, procs, trayicon, update, winsys};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::RefCell;
 
@@ -14,35 +14,99 @@ use std::cell::RefCell;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Section { Overview, Processes, Cleaning, Auto, Service, About }
 
-/// Области очистки: ключ, название, что это и чем грозит.
-const AREAS: [(&str, &str, &str); 8] = [
-    ("own_ws", "Ваши программы", "Сжать рабочие наборы ваших программ: неиспользуемое уйдёт в кэш или файл подкачки. Работает без прав администратора."),
-    ("all_ws", "Все программы", "То же для программ всех пользователей и служб Windows."),
-    ("file_cache", "Системный файловый кэш", "Файлы, которые недавно читали или писали. После сброса первые открытия файлов будут медленнее."),
-    ("modified", "Изменённые страницы", "Дописать на диск изменения, которые ждут записи, и освободить эту память."),
-    ("standby", "Список ожидания", "Кэш недавно прочитанных файлов и программ. После сброса программы первое время открываются медленнее."),
-    ("standby_low", "Список ожидания с низким приоритетом", "Самая малоценная часть кэша: её сброс почти не замедляет работу."),
-    ("registry", "Кэш реестра", "Сжать данные реестра в памяти."),
-    ("combine", "Объединение одинаковых страниц", "Найти одинаковые страницы памяти и хранить одну копию. Занимает несколько секунд."),
+/// Области очистки по уровням: ключ, название, что это и чем грозит, уровень
+/// (0 — безопасно, 1 — заметно, 2 — будут тормоза: только вручную, автоочистка их не трогает).
+const AREAS: [(&str, &str, &str, i32); 8] = [
+    ("own_ws", "Ваши программы", "Убрать из ОЗУ то, чем ваши программы сейчас не пользуются; нужное они подтянут сами. Работает без прав администратора.", 0),
+    ("standby_low", "Список ожидания с низким приоритетом", "Самая малоценная часть кэша Windows. Сброс почти не замедляет работу.", 0),
+    ("registry", "Кэш реестра", "Сжать данные реестра в памяти. Незаметно.", 0),
+    ("combine", "Объединение одинаковых страниц", "Хранить одинаковые страницы памяти одной копией. Сама очистка — несколько секунд, после неё незаметно.", 0),
+    ("all_ws", "Все программы", "То же для программ других пользователей и служб Windows. Свёрнутые программы при возврате могут на секунду подтормозить.", 1),
+    ("file_cache", "Системный файловый кэш", "Недавно открытые файлы. После сброса первые открытия файлов будут медленнее.", 1),
+    ("standby", "Список ожидания", "Весь кэш недавних программ и файлов. «Свободно» станет много, но всё будет грузиться с диска заново — компьютер заметно тормозит.", 2),
+    ("modified", "Изменённые страницы", "Принудительно дописать на диск всё, что ждёт записи. Нагружает диск; на HDD система может подвиснуть.", 2),
 ];
 
-fn slot(a: &mut Areas, i: usize) -> &mut bool {
-    match i {
-        0 => &mut a.own_ws, 1 => &mut a.all_ws, 2 => &mut a.file_cache, 3 => &mut a.modified,
-        4 => &mut a.standby, 5 => &mut a.standby_low, 6 => &mut a.registry, _ => &mut a.combine,
+/// Выпадающие списки автоочистки: порог (%), пауза между очистками (мин), таймер (мин); 0 — «выкл».
+pub(crate) const THRESHOLDS: &[u32] = &[0, 60, 70, 75, 80, 85, 90, 95];
+const COOLDOWNS: &[u32] = &[1, 2, 5, 10, 15, 30];
+const EVERY: &[u32] = &[0, 5, 10, 15, 30, 60, 120];
+const LISTS: [(&[u32], &str); 3] = [(THRESHOLDS, "%"), (COOLDOWNS, "мин"), (EVERY, "мин")];
+
+/// Стандартные значения и нынешнее, если его там нет (из старых настроек или файла).
+pub(crate) fn choices(base: &[u32], cur: u32) -> Vec<u32> {
+    let mut v = base.to_vec();
+    if !v.contains(&cur) { v.push(cur); v.sort(); }
+    v
+}
+
+pub(crate) fn label(v: u32, unit: &str) -> String {
+    match v {
+        0 => "выкл".into(),
+        _ if unit == "мин" && v >= 60 && v.is_multiple_of(60) => format!("{} ч", v / 60),
+        _ => format!("{v} {unit}"),
     }
 }
 
-/// Строка области очистки для «Очистки».
+/// Что показать в списке `which`: выключенное — «выкл».
+pub(crate) fn current(a: Auto, which: usize) -> u32 {
+    match which {
+        0 => if a.enabled && a.threshold_on { a.threshold_pct as u32 } else { 0 },
+        1 => a.cooldown_min,
+        _ => if a.enabled { a.every_min } else { 0 },
+    }
+}
+
+/// Выбрали `v` в списке `which`. Порог и таймер оба «выкл» — автоочистки нет.
+pub(crate) fn picked(mut a: Auto, which: usize, v: u32) -> Auto {
+    if !a.enabled { a.threshold_on = false; a.every_min = 0; }
+    match which {
+        0 if v == 0 => a.threshold_on = false,
+        0 => { a.threshold_on = true; a.threshold_pct = v as u8; }
+        1 => a.cooldown_min = v,
+        _ => a.every_min = v,
+    }
+    a.enabled = a.threshold_on || a.every_min > 0;
+    a
+}
+
+fn pick_model(a: Auto, which: usize) -> Pick {
+    let (base, unit) = LISTS[which];
+    let cur = current(a, which);
+    let v = choices(base, cur);
+    let options: Vec<slint::SharedString> = v.iter().map(|x| label(*x, unit).into()).collect();
+    Pick { options: ModelRc::new(VecModel::from(options)), index: v.iter().position(|x| *x == cur).unwrap_or(0) as i32 }
+}
+
+/// Номер в списке → значение (тот же список, что показан).
+fn pick_value(a: Auto, which: usize, index: i32) -> u32 {
+    choices(LISTS[which].0, current(a, which)).get(index as usize).copied().unwrap_or(0)
+}
+
+fn slot<'a>(a: &'a mut Areas, key: &str) -> &'a mut bool {
+    match key {
+        "own_ws" => &mut a.own_ws, "all_ws" => &mut a.all_ws, "file_cache" => &mut a.file_cache, "modified" => &mut a.modified,
+        "standby" => &mut a.standby, "standby_low" => &mut a.standby_low, "registry" => &mut a.registry, _ => &mut a.combine,
+    }
+}
+
+/// Строка области очистки для «Очистки». Недоступная показывается с замком и без галочки.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Row { pub key: &'static str, pub checked: bool, pub enabled: bool, pub hint: &'static str }
+pub struct Row { pub key: &'static str, pub checked: bool, pub locked: bool, pub hint: &'static str }
 
 /// Свои программы чистятся всегда; остальное — только через службу и только администратором.
 pub fn area_rows(mut areas: Areas, service_ok: bool, admin: bool) -> Vec<Row> {
-    AREAS.iter().enumerate().map(|(i, (key, ..))| {
-        let hint = if i == 0 { "" } else if !service_ok { "Нужна служба" } else if !admin { "Только для администратора" } else { "" };
-        Row { key, checked: *slot(&mut areas, i), enabled: hint.is_empty(), hint }
+    AREAS.iter().map(|(key, ..)| {
+        let hint = if *key == "own_ws" { "" } else if !service_ok { "Нужна служба — установите её в разделе «Служба»" } else if !admin { "Только для администратора" } else { "" };
+        Row { key, checked: *slot(&mut areas, key) && hint.is_empty(), locked: !hint.is_empty(), hint }
     }).collect()
+}
+
+fn area_model(areas: Areas, service_ok: bool, admin: bool) -> ModelRc<AreaRow> {
+    let rows: Vec<AreaRow> = area_rows(areas, service_ok, admin).iter().zip(AREAS).map(|(r, (_, title, text, tier))| AreaRow {
+        title: title.into(), text: text.into(), checked: r.checked, locked: r.locked, hint: r.hint.into(), tier,
+    }).collect();
+    ModelRc::new(VecModel::from(rows))
 }
 
 fn preset_index(a: &Areas) -> i32 { match a.preset() { Preset::Quick => 0, Preset::Deep => 1, Preset::Custom => 2 } }
@@ -51,6 +115,8 @@ thread_local! {
     static WIN: RefCell<Option<SettingsWindow>> = const { RefCell::new(None) };
     /// Служба: (состояние, служба считает нас админом) — как в поп-апе.
     static SVC: std::cell::Cell<(i32, bool)> = const { std::cell::Cell::new((0, false)) };
+    /// автоочистка службы, как её прислала служба и поменял администратор
+    static SVC_AUTO: std::cell::Cell<Auto> = std::cell::Cell::new(Auto::default());
     /// найденное обновление: с exe и SHA-256 из GitHub — иначе не предлагаем
     static PENDING: RefCell<Option<update::Release>> = const { RefCell::new(None) };
     static UPDATE_STATUS: RefCell<String> = const { RefCell::new(String::new()) };
@@ -113,21 +179,44 @@ fn wire(app: &Shared, w: &SettingsWindow) {
     let a = app.clone();
     w.on_page_changed(move |_| { if let Some(w) = win() { fill(&a, &w); } });
     let cfg = w.global::<Cfg>();
-    cfg.on_trim(|pid| {
-        clean::trim_pid(pid as u32);
-        app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { refresh(a) });
-    });
+    cfg.on_trim(|pid| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { app::trim(a, pid as u32) }));
     cfg.on_clean_now(with_app(app::start_clean));
     cfg.on_set_preset(|i| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() {
         a.borrow_mut().settings.areas = if i == 0 { Areas::quick() } else { Areas::deep() };
         save_and_fill(a);
     }));
     cfg.on_toggle_area(|i| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() {
-        { let mut s = a.borrow_mut(); let v = slot(&mut s.settings.areas, i as usize); *v = !*v; }
+        { let mut s = a.borrow_mut(); let v = slot(&mut s.settings.areas, AREAS[i as usize].0); *v = !*v; }
         save_and_fill(a);
     }));
     cfg.on_changed(with_app(read_back));
+    cfg.on_pick(|which, i| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() {
+        {
+            let mut s = a.borrow_mut();
+            let auto = s.settings.auto;
+            s.settings.auto = picked(auto, which as usize, pick_value(auto, which as usize, i));
+            s.apply_auto();
+        }
+        save_and_fill(a);
+    }));
+    cfg.on_hotkey_key(|text, ctrl, alt, shift, meta| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() {
+        match rustyram::hotkey::from_key(&text, ctrl, alt, shift, meta) {
+            Some(k) => set_hotkey(a, k),
+            None => if let Some(w) = win() {
+                w.global::<Cfg>().set_hotkey_error("Нужно сочетание с Ctrl, Alt, Shift или Win и буквой, цифрой или F1–F24".into());
+            },
+        }
+    }));
+    cfg.on_hotkey_clear(|| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { set_hotkey(a, String::new()) }));
     cfg.on_svc_changed(send_service_config);
+    cfg.on_svc_pick(|which, i| {
+        let Some(w) = win() else { return };
+        let auto = SVC_AUTO.with(std::cell::Cell::get);
+        SVC_AUTO.with(|c| c.set(picked(auto, which as usize, pick_value(auto, which as usize, i))));
+        let c = w.global::<Cfg>();
+        c.set_svc_picks(picks(SVC_AUTO.with(std::cell::Cell::get)));
+        send_service_config();
+    });
     cfg.on_install(|| elevated("--install-service"));
     cfg.on_uninstall(|| elevated("--uninstall-service"));
     cfg.on_open_log(|| {
@@ -140,7 +229,17 @@ fn wire(app: &Shared, w: &SettingsWindow) {
     cfg.on_install_start(app::install_to_start);
 }
 
-fn save_and_fill(app: &Shared) {
+/// Новое сочетание: зарегистрировать сразу, занято — подсветить.
+fn set_hotkey(app: &Shared, k: String) {
+    app.borrow_mut().settings.hotkey = k;
+    let err = app::apply_hotkey(app);
+    if let Some(w) = win() { w.global::<Cfg>().set_hotkey_error(err.into()); }
+    save_and_fill(app);
+}
+
+fn picks(a: Auto) -> ModelRc<Pick> { ModelRc::new(VecModel::from((0..3).map(|i| pick_model(a, i)).collect::<Vec<_>>())) }
+
+pub(crate) fn save_and_fill(app: &Shared) {
     let _ = app.borrow().settings.save();
     if let Some(w) = win() { fill(app, &w); }
     crate::popup::refresh(app);
@@ -155,14 +254,8 @@ fn fill(app: &Shared, w: &SettingsWindow) {
     cfg.set_svc(svc);
     cfg.set_admin(admin);
     cfg.set_preset(preset_index(&s.areas));
-    let rows: Vec<AreaRow> = area_rows(s.areas, svc == 1, admin).iter().zip(AREAS).map(|(r, (_, title, text))| AreaRow {
-        title: title.into(), text: text.into(), checked: r.checked, enabled: r.enabled, hint: r.hint.into(),
-    }).collect();
-    cfg.set_areas(ModelRc::new(VecModel::from(rows)));
-    cfg.set_auto_on(s.auto.enabled);
-    cfg.set_threshold(s.auto.threshold_pct as f32);
-    cfg.set_cooldown(s.auto.cooldown_min as f32);
-    cfg.set_every(s.auto.every_min as f32);
+    cfg.set_areas(area_model(s.areas, svc == 1, admin));
+    cfg.set_picks(picks(s.auto));
     cfg.set_fullscreen(s.pause_in_fullscreen);
     cfg.set_hotkey(s.hotkey.as_str().into());
     cfg.set_notify(s.notify);
@@ -189,18 +282,27 @@ pub fn refresh(app: &Shared) {
     let mb = a.settings.freed_total_mb;
     cfg.set_freed_text(if mb >= 10 * 1024 { format!("{} ГБ", mb / 1024) } else { format!("{mb} МБ") }.into());
     cfg.set_busy(a.busy);
+    let (freed, ago) = a.last_clean_text();
+    cfg.set_last_freed(freed.into());
+    cfg.set_last_ago(ago.into());
     if w.get_page() == Section::Processes as i32 {
-        let items: Vec<ProcItem> = procs::top(&procs::own(), 30).into_iter().map(|p| ProcItem {
-            pid: p.pid as i32,
-            leak: a.leaks.contains(&p.pid),
-            name: p.name.strip_suffix(".exe").unwrap_or(&p.name).into(),
-            mb: crate::popup::fmt_mb(p.private).into(),
+        let items: Vec<ProcItem> = procs::top(&procs::own(), 30).into_iter().map(|p| {
+            let (badge, badge_ok) = a.badge(p.pid);
+            ProcItem {
+                pid: p.pid as i32,
+                leak: a.leaks.contains(&p.pid),
+                name: p.name.strip_suffix(".exe").unwrap_or(&p.name).into(),
+                mb: crate::popup::fmt_mb(p.private).into(),
+                ws: crate::popup::fmt_mb(p.ws).into(),
+                badge: badge.into(),
+                badge_ok,
+            }
         }).collect();
         cfg.set_procs(ModelRc::new(VecModel::from(items)));
     }
 }
 
-/// Итог очистки — под «Всего освобождено».
+/// Замечание к очистке (без службы, нет прав) — под итогом на «Обзоре».
 pub fn cleaned(text: String) {
     if let Some(w) = win() { w.global::<Cfg>().set_clean_note(text.into()); }
 }
@@ -209,28 +311,16 @@ pub fn cleaned(text: String) {
 fn read_back(app: &Shared) {
     let Some(w) = win() else { return };
     let cfg = w.global::<Cfg>();
-    let hotkey = cfg.get_hotkey().trim().to_string();
     {
         let mut a = app.borrow_mut();
         let s = &mut a.settings;
-        s.auto = Auto {
-            enabled: cfg.get_auto_on(),
-            threshold_pct: cfg.get_threshold().round() as u8,
-            cooldown_min: cfg.get_cooldown().round() as u32,
-            every_min: cfg.get_every().round() as u32,
-        };
         s.pause_in_fullscreen = cfg.get_fullscreen();
         s.notify = cfg.get_notify();
         if s.autostart != cfg.get_autostart() {
             s.autostart = cfg.get_autostart();
             let _ = winsys::set_autostart(s.autostart);
         }
-        s.hotkey = hotkey;
-        let clamped = s.clone().clamped();
-        *s = clamped;
-        a.apply_auto();
     }
-    cfg.set_hotkey_error(app::apply_hotkey(app).into());
     save_and_fill(app);
 }
 
@@ -247,10 +337,8 @@ fn check_service() {
             let c = w.global::<Cfg>();
             c.set_svc_cfg_loaded(cfg.is_some());
             if let Some(cfg) = cfg {
-                c.set_svc_auto_on(cfg.auto.enabled);
-                c.set_svc_threshold(cfg.auto.threshold_pct as f32);
-                c.set_svc_cooldown(cfg.auto.cooldown_min as f32);
-                c.set_svc_every(cfg.auto.every_min as f32);
+                SVC_AUTO.with(|c| c.set(cfg.auto));
+                c.set_svc_picks(picks(cfg.auto));
                 c.set_svc_preset(preset_index(&cfg.areas));
             }
             app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { fill(a, &w) });
@@ -264,12 +352,7 @@ fn send_service_config() {
     let c = w.global::<Cfg>();
     let cfg = ServiceConfig {
         areas: if c.get_svc_preset() == 1 { Areas::deep() } else { Areas::quick() },
-        auto: Auto {
-            enabled: c.get_svc_auto_on(),
-            threshold_pct: c.get_svc_threshold().round() as u8,
-            cooldown_min: c.get_svc_cooldown().round() as u32,
-            every_min: c.get_svc_every().round() as u32,
-        },
+        auto: SVC_AUTO.with(std::cell::Cell::get),
     };
     std::thread::spawn(move || {
         let r = Conn::open(TIMEOUT).map_err(|e| format!("{e:?}")).and_then(|mut c| c.call(Request::SetConfig { cfg }).map_err(|e| format!("{e:?}")));
@@ -400,13 +483,13 @@ mod tests {
             c.set_commit(0.45); c.set_commit_text("14,2 из 31,5 ГБ".into());
             c.set_cache_text("4,3 ГБ".into()); c.set_freed_text("2 345 МБ".into());
             c.set_procs(ModelRc::new(VecModel::from(vec![
-                ProcItem { pid: 1, name: "firefox".into(), mb: "2 345 МБ".into(), leak: true },
-                ProcItem { pid: 2, name: "Telegram".into(), mb: "812 МБ".into(), leak: false },
+                ProcItem { pid: 1, name: "firefox".into(), mb: "2 345 МБ".into(), ws: "1 120 МБ".into(), leak: true, badge: "".into(), badge_ok: true },
+                ProcItem { pid: 2, name: "Telegram".into(), mb: "812 МБ".into(), ws: "96 МБ".into(), leak: false, badge: "−640 МБ".into(), badge_ok: true },
             ])));
-            let rows: Vec<AreaRow> = area_rows(Areas::quick(), false, false).iter().zip(AREAS)
-                .map(|(r, (_, t, x))| AreaRow { title: t.into(), text: x.into(), checked: r.checked, enabled: r.enabled, hint: r.hint.into() }).collect();
-            c.set_areas(ModelRc::new(VecModel::from(rows)));
-            c.set_auto_on(true); c.set_threshold(90.0); c.set_cooldown(5.0); c.set_every(30.0); c.set_hotkey("Ctrl+F1".into());
+            c.set_areas(area_model(Areas { standby: true, ..Areas::deep() }, true, true));
+            c.set_picks(picks(Auto::default()));
+            c.set_hotkey("Ctrl+F1".into());
+            c.set_last_freed("2,4 ГБ".into()); c.set_last_ago("только что".into());
             c.set_svc(2); c.set_svc_log(r"C:\ProgramData\RustyRAM\service.log".into());
             w.show().unwrap();
             for page in 0..6 {
@@ -420,19 +503,44 @@ mod tests {
     }
 
     #[test]
+    fn dropdown_values() {
+        assert_eq!(choices(THRESHOLDS, 88), [0, 60, 70, 75, 80, 85, 88, 90, 95]);
+        assert_eq!(choices(COOLDOWNS, 5), COOLDOWNS);
+        assert_eq!(label(0, "%"), "выкл");
+        assert_eq!(label(90, "%"), "90 %");
+        assert_eq!(label(120, "мин"), "2 ч");
+        assert_eq!(label(30, "мин"), "30 мин");
+        let a = Auto { threshold_on: false, every_min: 0, ..Auto::default() };
+        assert_eq!(picked(a, 0, 90), Auto { threshold_on: true, threshold_pct: 90, ..a }, "порог включили");
+        let off = picked(Auto::default(), 0, 0);
+        assert!(!off.threshold_on && off.enabled, "таймер ещё работает");
+        let none = picked(off, 2, 0);
+        assert!(!none.enabled && none.every_min == 0, "всё выключено");
+        assert_eq!(picked(Auto::default(), 1, 15).cooldown_min, 15);
+        assert_eq!(current(Auto { threshold_on: false, ..Auto::default() }, 0), 0);
+    }
+
+    #[test]
     fn area_rows_hints() {
         let a = Areas::deep();
         let find = |rows: &[Row], k: &str| rows.iter().find(|r| r.key == k).cloned().unwrap();
         let no_svc = area_rows(a, false, true);
         assert_eq!(no_svc.len(), 8);
-        assert_eq!(find(&no_svc, "standby"), Row { key: "standby", checked: true, enabled: false, hint: "Нужна служба" });
-        assert!(find(&no_svc, "own_ws").enabled);
+        let st = find(&no_svc, "all_ws");
+        assert!(st.locked && !st.checked && st.hint.starts_with("Нужна служба"), "недоступное — с замком и без галочки");
+        assert!(!find(&no_svc, "own_ws").locked && find(&no_svc, "own_ws").checked);
         let user = area_rows(a, true, false);
-        assert_eq!(find(&user, "standby").hint, "Только для администратора");
-        assert!(!find(&user, "standby").enabled);
-        assert!(find(&user, "own_ws").enabled);
+        assert_eq!(find(&user, "all_ws").hint, "Только для администратора");
+        assert!(find(&user, "all_ws").locked);
         let admin = area_rows(Areas::quick(), true, true);
         assert_eq!(admin.len(), AREAS.len());
-        assert_eq!(find(&admin, "standby"), Row { key: "standby", checked: false, enabled: true, hint: "" });
+        assert_eq!(find(&admin, "standby"), Row { key: "standby", checked: false, locked: false, hint: "" });
+        // уровни: быстрая — только зелёные, глубокая — без красных
+        for (key, .., tier) in AREAS {
+            let mut q = Areas::quick();
+            assert_eq!(*slot(&mut q, key), tier == 0, "{key}");
+            let mut d = Areas::deep();
+            assert_eq!(*slot(&mut d, key), tier < 2, "{key}");
+        }
     }
 }

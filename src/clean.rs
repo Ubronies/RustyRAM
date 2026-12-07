@@ -30,15 +30,23 @@ fn trim_own() {
     for_own_processes(|h, _| unsafe { K32EmptyWorkingSet(h); });
 }
 
-/// Поджать один процесс (кнопка «Поджать» у строки); false — нет доступа.
-pub fn trim_pid(pid: u32) -> bool {
-    // SAFETY: хэндл закрываем
+/// Поджать один процесс (кнопка «Поджать» у строки): сколько байт ушло из его рабочего набора; None — нет доступа.
+pub fn trim_pid(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    // SAFETY: хэндл закрываем; структура с размером
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA, 0, pid);
-        if h.is_null() { return false; }
+        if h.is_null() { return None; }
+        let ws = || {
+            let mut c: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+            c.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+            (K32GetProcessMemoryInfo(h, &mut c, c.cb) != 0).then_some(c.WorkingSetSize as u64)
+        };
+        let before = ws();
         let ok = K32EmptyWorkingSet(h) != 0;
+        let after = ws();
         CloseHandle(h);
-        ok
+        ok.then(|| before.zip(after).map_or(0, |(b, a)| b.saturating_sub(a)))
     }
 }
 
@@ -162,6 +170,15 @@ pub(crate) fn for_own_processes(mut f: impl FnMut(HANDLE, u32)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trim_pid_reports_freed() {
+        let junk = vec![1u8; 64 << 20]; // 64 МБ в рабочем наборе
+        let freed = trim_pid(std::process::id()).expect("себя поджать можно");
+        assert!(freed >= 32 << 20, "освобождено {freed}");
+        drop(junk);
+        assert_eq!(trim_pid(0), None, "System Idle не открыть");
+    }
 
     #[test]
     fn own_processes_works_without_admin() {

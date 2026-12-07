@@ -2,13 +2,13 @@
 //! а программа отдаёт память окна системе (смешно было бы чистильщику памяти её держать).
 use crate::app::{self, Shared};
 use crate::{Popup, ProcRow, Theme};
-use rustyram::{clean, history, mem, procs, trayicon, winsys};
+use rustyram::{history, mem, procs, trayicon, winsys};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 /// Размер окна в логических пикселях — как в popup.slint.
-const SIZE: (f32, f32) = (340.0, 496.0);
+const SIZE: (f32, f32) = (340.0, 548.0);
 /// Размер графика — как в popup.slint (ширина окна минус поля).
 const GRAPH: (f32, f32) = (308.0, 64.0);
 const MB: u64 = 1024 * 1024;
@@ -108,7 +108,7 @@ fn show(app: &Shared) {
     let a = app.clone();
     w.on_settings(move || { close(); app::open_settings(&a); });
     let a = app.clone();
-    w.on_trim(move |pid| { clean::trim_pid(pid as u32); refresh(&a); });
+    w.on_trim(move |pid| app::trim(&a, pid as u32));
     let a = app.clone();
     w.on_install(move || install(&a));
     w.on_dismiss(close);
@@ -170,6 +170,29 @@ pub fn fmt_mb(bytes: u64) -> String {
     out + "\u{a0}МБ"
 }
 
+/// «640 МБ», с гигабайта — «2,4 ГБ».
+pub fn fmt_size(bytes: u64) -> String {
+    if bytes >= 1024 * MB { format!("{}\u{a0}ГБ", trayicon::gb(bytes)) } else { fmt_mb(bytes) }
+}
+
+/// Отметка у строки после «Поджать»: (текст, удалось).
+pub fn trim_badge(freed: Option<u64>) -> (String, bool) {
+    match freed {
+        Some(b) if b >= MB => (format!("−{}", fmt_size(b)), true),
+        Some(_) => ("уже поджато".into(), true),
+        None => ("нет доступа".into(), false),
+    }
+}
+
+/// «только что», «5 мин назад», «3 ч назад».
+pub fn ago(secs: u64) -> String {
+    match secs {
+        0..60 => "только что".into(),
+        60..3600 => format!("{} мин назад", secs / 60),
+        _ => format!("{} ч назад", secs / 3600),
+    }
+}
+
 /// Свежие цифры в открытый поп-ап (раз в тик трея и после действий).
 pub fn refresh(app: &Shared) {
     let Some(w) = WIN.with(|w| w.borrow().as_ref().map(|w| w.clone_strong())) else { return };
@@ -183,13 +206,16 @@ pub fn refresh(app: &Shared) {
     let (line, area) = history::graph_path(&a.hist.values(), a.hist.cap(), GRAPH.0, GRAPH.1);
     w.set_line(line.into());
     w.set_area(area.into());
-    let rows: Vec<ProcRow> = procs::top(&procs::own(), 5).into_iter().map(|p| ProcRow {
-        pid: p.pid as i32,
-        name: p.name.strip_suffix(".exe").unwrap_or(&p.name).into(),
-        mb: fmt_mb(p.private).into(),
+    // порядок — по выделенной памяти (поджатие её не меняет, строка не прыгает), число — сколько сейчас в ОЗУ
+    let rows: Vec<ProcRow> = procs::top(&procs::own(), 5).into_iter().map(|p| {
+        let (badge, badge_ok) = a.badge(p.pid);
+        ProcRow { pid: p.pid as i32, name: p.name.strip_suffix(".exe").unwrap_or(&p.name).into(), mb: fmt_mb(p.ws).into(), badge: badge.into(), badge_ok }
     }).collect();
     w.set_procs(ModelRc::new(VecModel::from(rows)));
     w.set_busy(a.busy);
+    let (freed, ago) = a.last_clean_text();
+    w.set_freed(freed.into());
+    w.set_freed_ago(ago.into());
     let (svc, admin) = SVC.with(Cell::get);
     w.set_svc(svc);
     let note = NOTE.with(|n| n.borrow().clone());
@@ -279,7 +305,9 @@ mod tests {
         for dark in [false, true] {
             let w = Popup::new().unwrap();
             w.global::<Theme>().set_dark(dark);
-            w.window().set_size(slint::PhysicalSize::new(340, 496));
+            w.window().set_size(slint::PhysicalSize::new(340, 548));
+            w.set_freed("2,4\u{a0}ГБ".into());
+            w.set_freed_ago("только что".into());
             w.set_pct(83);
             w.set_used("13,3 из 16 ГБ".into());
             w.set_level(1);
@@ -289,15 +317,16 @@ mod tests {
             w.set_line(line.into());
             w.set_area(area.into());
             let rows: Vec<ProcRow> = [("firefox", 2345), ("Telegram", 812), ("Code", 640), ("Discord", 402), ("очень-длинное-имя-программы-с-хвостом", 88)]
-                .iter().enumerate().map(|(i, (n, mb))| ProcRow { pid: i as i32, name: (*n).into(), mb: fmt_mb(mb * MB).into() }).collect();
+                .iter().enumerate().map(|(i, (n, mb))| ProcRow { pid: i as i32, name: (*n).into(), mb: fmt_mb(mb * MB).into(),
+                    badge: if i == 1 { "−640\u{a0}МБ".into() } else { "".into() }, badge_ok: true }).collect();
             w.set_procs(ModelRc::new(VecModel::from(rows)));
             w.set_svc(2);
             w.set_note(hint(2, false, true).into());
             w.show().unwrap();
-            let px = crate::test_ui::render(340, 496);
+            let px = crate::test_ui::render(340, 548);
             let bg = px[340 * 2 + 170];
             assert!(px.iter().filter(|p| **p != bg).count() > 5000, "почти пусто");
-            crate::test_ui::save_bmp(&format!("{}/target/popup-{}.bmp", env!("CARGO_MANIFEST_DIR"), if dark { "dark" } else { "light" }), 340, 496, &px);
+            crate::test_ui::save_bmp(&format!("{}/target/popup-{}.bmp", env!("CARGO_MANIFEST_DIR"), if dark { "dark" } else { "light" }), 340, 548, &px);
         }
     }
 
@@ -305,6 +334,18 @@ mod tests {
     fn mb_grouped() {
         assert_eq!(fmt_mb(1234 * MB), "1\u{a0}234\u{a0}МБ");
         assert_eq!(fmt_mb(56 * MB), "56\u{a0}МБ");
+    }
+
+    #[test]
+    fn sizes_and_ages() {
+        assert_eq!(fmt_size(640 * MB), "640\u{a0}МБ");
+        assert_eq!(fmt_size(2458 * MB), "2,4\u{a0}ГБ");
+        assert_eq!(trim_badge(Some(640 * MB)), ("−640\u{a0}МБ".to_string(), true));
+        assert_eq!(trim_badge(Some(MB / 2)), ("уже поджато".to_string(), true));
+        assert_eq!(trim_badge(None), ("нет доступа".to_string(), false));
+        assert_eq!(ago(5), "только что");
+        assert_eq!(ago(5 * 60 + 10), "5 мин назад");
+        assert_eq!(ago(3 * 3600), "3 ч назад");
     }
 
     #[test]

@@ -27,7 +27,7 @@ impl Scheduler {
         let start = *self.start.get_or_insert(now_s);
         if !self.cfg.enabled || self.paused(now_s) { return None; }
         let since = |t: u64| now_s.saturating_sub(t);
-        let why = if load_pct >= self.cfg.threshold_pct && self.last_clean.is_none_or(|t| since(t) >= self.cfg.cooldown_min as u64 * 60) {
+        let why = if self.cfg.threshold_on && load_pct >= self.cfg.threshold_pct && self.last_clean.is_none_or(|t| since(t) >= self.cfg.cooldown_min as u64 * 60) {
             Why::Threshold
         } else if self.cfg.every_min > 0 && since(self.last_clean.unwrap_or(start)) >= self.cfg.every_min as u64 * 60 {
             Why::Timer
@@ -108,6 +108,13 @@ mod tests {
         let mut s = Scheduler::new(Auto { enabled: false, ..Auto::default() });
         assert_eq!(s.due(0, 99), None);
         assert_eq!(s.due(10 * 60 * MIN, 99), None);
+    }
+
+    #[test]
+    fn threshold_off_keeps_timer() {
+        let mut s = Scheduler::new(Auto { threshold_on: false, ..Auto::default() });
+        assert_eq!(s.due(0, 99), None);
+        assert_eq!(s.due(30 * MIN, 99), Some(Why::Timer));
     }
 
     #[test]

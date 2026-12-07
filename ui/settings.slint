@@ -1,10 +1,14 @@
 // Окно настроек в стиле Windows 11: меню слева, карточки справа. Всё применяется сразу, без «Сохранить».
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Label, Caption, Card, Toggle, Check, Button, Segmented, Slider, Link, Bar, Field, InfoBar } from "controls.slint";
+import { Label, Caption, Card, Toggle, Check, Button, Segmented, Link, Bar, ComboBox, Pill } from "controls.slint";
 
-export struct AreaRow { title: string, text: string, checked: bool, enabled: bool, hint: string }
-export struct ProcItem { pid: int, name: string, mb: string, leak: bool }
+// tier: 0 — безопасно, 1 — заметно, 2 — будут тормоза; locked — без службы или прав не почистить
+export struct AreaRow { title: string, text: string, checked: bool, locked: bool, hint: string, tier: int }
+// ws — сколько в ОЗУ сейчас, mb — сколько выделено; badge — итог «Поджать» на несколько секунд
+export struct ProcItem { pid: int, name: string, mb: string, ws: string, leak: bool, badge: string, badge-ok: bool }
+// выпадающий список: подписи и выбранный номер
+export struct Pick { options: [string], index: int }
 
 // Значения настроек: Rust пишет их при открытии и читает целиком на каждое `changed`.
 export global Cfg {
@@ -17,6 +21,9 @@ export global Cfg {
     in property <string> commit-text;
     in property <string> cache-text;
     in property <string> freed-text;
+    // итог последней очистки: «2,4 ГБ», «5 мин назад»
+    in property <string> last-freed;
+    in property <string> last-ago;
 
     // Процессы
     in property <[ProcItem]> procs;
@@ -31,14 +38,15 @@ export global Cfg {
     callback toggle-area(int);
     callback clean-now();
 
-    // Автоочистка этой программы
-    in-out property <bool> auto-on;
-    in-out property <float> threshold;
-    in-out property <float> cooldown;
-    in-out property <float> every;
+    // Автоочистка этой программы: списки порога, паузы и таймера (по порядку)
+    in property <[Pick]> picks;
+    callback pick(int, int);
     in-out property <bool> fullscreen;
-    in-out property <string> hotkey;
+    in property <string> hotkey;
     in property <string> hotkey-error;
+    // нажатое в поле горячей клавиши: текст клавиши и Ctrl, Alt, Shift, Win
+    callback hotkey-key(string, bool, bool, bool, bool);
+    callback hotkey-clear();
     in-out property <bool> notify;
     in-out property <bool> autostart;
     callback changed();
@@ -47,10 +55,8 @@ export global Cfg {
     in property <int> svc;
     in property <bool> admin;
     in property <bool> svc-cfg-loaded;
-    in-out property <bool> svc-auto-on;
-    in-out property <float> svc-threshold;
-    in-out property <float> svc-cooldown;
-    in-out property <float> svc-every;
+    in property <[Pick]> svc-picks;
+    callback svc-pick(int, int);
     in-out property <int> svc-preset;
     in property <string> svc-note;
     in property <string> svc-log;
@@ -125,28 +131,50 @@ component Section inherits Text {
     font-weight: 600;
 }
 
-// Ползунок с числом справа; `zero` — что писать вместо 0.
-component Amount inherits HorizontalLayout {
-    in-out property <float> value;
-    in property <float> minimum;
-    in property <float> maximum;
-    in property <float> step: 1;
-    in property <string> unit;
-    in property <string> zero;
-    in property <bool> enabled: true;
-    callback released();
-    spacing: 12px;
-    Slider {
-        width: 200px;
-        minimum: root.minimum; maximum: root.maximum; step: root.step;
-        enabled: root.enabled;
-        value <=> root.value;
-        released => { root.released(); }
+// Выпадающий список значения автоочистки.
+component Choice inherits ComboBox {
+    width: 132px;
+}
+
+// Поле горячей клавиши: щёлкнуть и нажать сочетание. Esc — отмена, Backspace — без клавиши.
+component HotkeyBox inherits Rectangle {
+    in property <string> text;
+    in property <bool> bad;
+    property <bool> listening: fs.has-focus;
+    width: 200px;
+    height: 32px;
+    border-radius: Theme.radius-control;
+    border-width: 1px;
+    border-color: root.bad ? Theme.red : listening ? Theme.accent : Theme.control-stroke;
+    background: listening ? Theme.card : ta.has-hover ? Theme.subtle : Theme.control;
+    accessible-role: button;
+    accessible-label: "Горячая клавиша: " + (root.text != "" ? root.text : "нет");
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 10px;
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1;
+            text: listening ? "Нажмите сочетание…" : root.text != "" ? root.text : "Нет";
+            color: listening ? Theme.tertiary : Theme.text;
+            font-family: Theme.font;
+            font-size: Theme.body;
+            vertical-alignment: center;
+        }
+        Text { text: "\u{E765}"; font-family: Theme.icons; font-size: 14px; color: Theme.secondary; vertical-alignment: center; }
     }
-    Label {
-        width: 64px;
-        text: root.value == 0 && root.zero != "" ? root.zero : "\{round(root.value)} \{root.unit}";
-        opacity: root.enabled ? 1 : 0.45;
+    ta := TouchArea { mouse-cursor: pointer; clicked => { fs.focus(); } }
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape { fs.clear-focus(); return accept; }
+            if e.text == Key.Backspace || e.text == Key.Delete { Cfg.hotkey-clear(); fs.clear-focus(); return accept; }
+            // одиночные модификаторы ждут клавишу
+            if e.text == Key.Control || e.text == Key.Shift || e.text == Key.Alt || e.text == Key.Meta
+                || e.text == Key.ControlR || e.text == Key.ShiftR || e.text == Key.AltGr || e.text == Key.MetaR { return accept; }
+            Cfg.hotkey-key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta);
+            fs.clear-focus();
+            accept
+        }
     }
 }
 
@@ -182,13 +210,17 @@ component OverviewPage inherits VerticalLayout {
         }
     }
     Card {
-        Row {
-            title: "Всего освобождено";
-            hint: Cfg.clean-note != "" ? Cfg.clean-note : "За всё время работы RustyRAM на этом компьютере.";
-            HorizontalLayout {
-                spacing: 16px;
-                Label { text: Cfg.freed-text; font-weight: 600; }
+        VerticalLayout {
+            Row {
+                title: Cfg.busy ? "Очищаю…" : Cfg.last-freed != "" ? "Освобождено " + Cfg.last-freed : "Очистить память";
+                hint: Cfg.clean-note != "" ? Cfg.clean-note : Cfg.last-freed != "" ? "Последняя очистка — " + Cfg.last-ago : "Чистит то, что выбрано в «Очистке».";
                 Button { primary: true; text: Cfg.busy ? "Очищаю…" : "Очистить"; enabled: !Cfg.busy; clicked => { Cfg.clean-now(); } }
+            }
+            Sep {}
+            Row {
+                title: "Всего освобождено";
+                hint: "За всё время работы RustyRAM на этом компьютере.";
+                Label { text: Cfg.freed-text; font-weight: 600; }
             }
         }
     }
@@ -196,11 +228,21 @@ component OverviewPage inherits VerticalLayout {
 
 component ProcessesPage inherits VerticalLayout {
     spacing: 8px;
-    Caption { text: "Ваши программы, у которых больше всего памяти. «Поджать» отдаёт неиспользуемую память программы системе — программа продолжит работать."; }
+    Caption { text: "Ваши программы, у которых больше всего памяти. «Поджать» убирает из ОЗУ то, чем программа сейчас не пользуется: она продолжит работать, а нужное подтянет обратно. Если число «в ОЗУ» снова быстро растёт — поджимать её бесполезно."; }
     Card {
         VerticalLayout {
             padding-top: 4px;
             padding-bottom: 4px;
+            HorizontalLayout {
+                height: 32px;
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 12px;
+                Caption { text: "Программа"; horizontal-stretch: 1; vertical-alignment: center; }
+                Caption { text: "В ОЗУ"; width: 90px; horizontal-alignment: right; vertical-alignment: center; }
+                Caption { text: "Выделено"; width: 90px; horizontal-alignment: right; vertical-alignment: center; }
+                Rectangle { width: 64px; }
+            }
             for p[i] in Cfg.procs: VerticalLayout {
                 if i > 0: Sep {}
                 HorizontalLayout {
@@ -219,8 +261,16 @@ component ProcessesPage inherits VerticalLayout {
                         accessible-label: "Растёт уже час — похоже на утечку памяти";
                     }
                     if p.leak: Caption { text: "растёт"; color: Theme.orange; vertical-alignment: center; wrap: no-wrap; }
-                    Label { text: p.mb; width: 90px; horizontal-alignment: right; }
-                    Link { text: "Поджать"; vertical-alignment: center; clicked => { Cfg.trim(p.pid); } }
+                    if p.badge != "": Text {
+                        text: p.badge;
+                        color: p.badge-ok ? Theme.green : Theme.orange;
+                        font-size: Theme.caption;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    Label { text: p.ws; width: 90px; horizontal-alignment: right; vertical-alignment: center; }
+                    Caption { text: p.mb; width: 90px; horizontal-alignment: right; vertical-alignment: center; }
+                    Link { text: "Поджать"; width: 64px; horizontal-alignment: right; vertical-alignment: center; clicked => { Cfg.trim(p.pid); } }
                 }
             }
         }
@@ -232,7 +282,7 @@ component CleaningPage inherits VerticalLayout {
     Card {
         Row {
             title: "Что чистить";
-            hint: "Быстрая — почти без замедления после очистки. Глубокая — освобождает больше, но кэш файлов придётся набирать заново.";
+            hint: "Быстрая — только безопасное. Глубокая — ещё кэш файлов и все программы: освобождает больше, но первые открытия файлов медленнее. Красное — только вручную, в «Своём наборе».";
             Segmented {
                 options: ["Быстрая", "Глубокая", "Свой набор"];
                 controlled: true;
@@ -250,19 +300,48 @@ component CleaningPage inherits VerticalLayout {
                     padding: 12px;
                     padding-left: 16px;
                     spacing: 12px;
-                    Check {
-                        on: a.checked;
-                        enabled: a.enabled;
-                        label: a.title;
-                        toggled => { Cfg.toggle-area(i); }
+                    // к верху строки: предупреждение под текстом не должно сдвигать галочку из-под мыши
+                    if !a.locked: VerticalLayout {
+                        alignment: start;
+                        padding-top: 1px;
+                        Check {
+                            height: 18px;
+                            on: a.checked;
+                            label: a.title;
+                            toggled => { Cfg.toggle-area(i); }
+                        }
+                    }
+                    if a.locked: Text {
+                        width: 18px;
+                        height: 20px;
+                        text: "\u{E72E}"; // замок
+                        font-family: Theme.icons;
+                        font-size: 14px;
+                        color: Theme.tertiary;
+                        horizontal-alignment: center;
+                        vertical-alignment: top;
+                        accessible-role: text;
+                        accessible-label: a.hint;
                     }
                     VerticalLayout {
                         horizontal-stretch: 1;
-                        spacing: 2px;
+                        spacing: 4px;
                         alignment: center;
-                        Label { text: a.title; opacity: a.enabled ? 1 : 0.6; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            Label { text: a.title; opacity: a.locked ? 0.6 : 1; vertical-alignment: center; }
+                            Pill {
+                                text: a.tier == 0 ? "Безопасно" : a.tier == 1 ? "Заметно" : "Будут тормоза";
+                                tint: a.tier == 0 ? Theme.green : a.tier == 1 ? Theme.orange : Theme.red;
+                            }
+                        }
                         Caption { text: a.text; }
-                        if a.hint != "": Caption { text: a.hint; color: Theme.orange; }
+                        if a.locked: Caption { text: a.hint; color: Theme.tertiary; }
+                        if a.checked && a.tier == 2: Caption {
+                            text: "Включено: после очистки программы и файлы какое-то время будут открываться медленнее. Автоочистка эту область всё равно не трогает.";
+                            color: Theme.red;
+                        }
                     }
                 }
             }
@@ -273,36 +352,30 @@ component CleaningPage inherits VerticalLayout {
 component AutoPage inherits VerticalLayout {
     spacing: 8px;
     Section { text: "Эта программа"; }
+    Caption { text: "Пока RustyRAM запущена. Чистит то, что выбрано в «Очистке», кроме красного — его только вручную."; }
     Card {
         VerticalLayout {
             Row {
-                title: "Чистить автоматически";
-                hint: "Пока RustyRAM запущена. Чистит то, что выбрано в «Очистке».";
-                Toggle { on: Cfg.auto-on; toggled(v) => { Cfg.auto-on = v; Cfg.changed(); } }
-            }
-            Sep {}
-            Row {
-                title: "Когда занято больше";
-                indent: 20px;
-                Amount { value <=> Cfg.threshold; minimum: 50; maximum: 99; unit: "%"; enabled: Cfg.auto-on; released => { Cfg.changed(); } }
+                title: "Чистить, когда занято больше";
+                hint: "Как у Mem Reduct: 90 % — хороший выбор. Выкл — только по таймеру.";
+                Choice { options: Cfg.picks[0].options; selected: Cfg.picks[0].index; chosen(i) => { Cfg.pick(0, i); } }
             }
             Sep {}
             Row {
                 title: "Но не чаще, чем раз в";
                 indent: 20px;
-                Amount { value <=> Cfg.cooldown; minimum: 1; maximum: 60; unit: "мин"; enabled: Cfg.auto-on; released => { Cfg.changed(); } }
+                Choice { options: Cfg.picks[1].options; selected: Cfg.picks[1].index; enabled: Cfg.picks[0].index != 0; chosen(i) => { Cfg.pick(1, i); } }
             }
             Sep {}
             Row {
-                title: "И просто каждые";
-                indent: 20px;
-                Amount { value <=> Cfg.every; minimum: 0; maximum: 240; step: 5; unit: "мин"; zero: "нет"; enabled: Cfg.auto-on; released => { Cfg.changed(); } }
+                title: "И по таймеру каждые";
+                hint: "Чистит, даже если памяти хватает.";
+                Choice { options: Cfg.picks[2].options; selected: Cfg.picks[2].index; chosen(i) => { Cfg.pick(2, i); } }
             }
             Sep {}
             Row {
                 title: "Не чистить, пока открыта игра или видео на весь экран";
-                indent: 20px;
-                Toggle { on: Cfg.fullscreen; enabled: Cfg.auto-on; toggled(v) => { Cfg.fullscreen = v; Cfg.changed(); } }
+                Toggle { on: Cfg.fullscreen; toggled(v) => { Cfg.fullscreen = v; Cfg.changed(); } }
             }
         }
     }
@@ -310,17 +383,13 @@ component AutoPage inherits VerticalLayout {
         VerticalLayout {
             Row {
                 title: "Горячая клавиша очистки";
-                hint: Cfg.hotkey-error != "" ? Cfg.hotkey-error : "Например, Ctrl+F1 или Ctrl+Shift+M. Пусто — без клавиши.";
-                Field {
-                    width: 180px;
-                    text: Cfg.hotkey;
-                    placeholder: "Ctrl+F1";
-                    accepted(t) => { Cfg.hotkey = t; Cfg.changed(); }
-                }
+                hint: Cfg.hotkey-error != "" ? Cfg.hotkey-error : "Щёлкните и нажмите сочетание с Ctrl, Alt, Shift или Win. Backspace — без клавиши.";
+                HotkeyBox { text: Cfg.hotkey; bad: Cfg.hotkey-error != ""; }
             }
             Sep {}
             Row {
                 title: "Сообщать, сколько освобождено";
+                hint: "Уведомление Windows, когда окно RustyRAM закрыто.";
                 Toggle { on: Cfg.notify; toggled(v) => { Cfg.notify = v; Cfg.changed(); } }
             }
             Sep {}
@@ -338,39 +407,31 @@ component AutoPage inherits VerticalLayout {
     if Cfg.svc == 1 && Cfg.svc-cfg-loaded: Card {
         VerticalLayout {
             Row {
-                title: "Служба чистит автоматически";
-                Toggle { on: Cfg.svc-auto-on; enabled: Cfg.admin; toggled(v) => { Cfg.svc-auto-on = v; Cfg.svc-changed(); } }
-            }
-            Sep {}
-            Row {
                 title: "Что чистит служба";
-                indent: 20px;
                 Segmented {
                     options: ["Быстрая", "Глубокая", "Свой набор"];
                     controlled: true;
                     selected: Cfg.svc-preset;
                     disabled: [false, false, true];
-                    enabled: Cfg.admin && Cfg.svc-auto-on;
+                    enabled: Cfg.admin;
                     changed(i) => { Cfg.svc-preset = i; Cfg.svc-changed(); }
                 }
             }
             Sep {}
             Row {
-                title: "Когда занято больше";
-                indent: 20px;
-                Amount { value <=> Cfg.svc-threshold; minimum: 50; maximum: 99; unit: "%"; enabled: Cfg.admin && Cfg.svc-auto-on; released => { Cfg.svc-changed(); } }
+                title: "Чистить, когда занято больше";
+                Choice { options: Cfg.svc-picks[0].options; selected: Cfg.svc-picks[0].index; enabled: Cfg.admin; chosen(i) => { Cfg.svc-pick(0, i); } }
             }
             Sep {}
             Row {
                 title: "Но не чаще, чем раз в";
                 indent: 20px;
-                Amount { value <=> Cfg.svc-cooldown; minimum: 1; maximum: 60; unit: "мин"; enabled: Cfg.admin && Cfg.svc-auto-on; released => { Cfg.svc-changed(); } }
+                Choice { options: Cfg.svc-picks[1].options; selected: Cfg.svc-picks[1].index; enabled: Cfg.admin && Cfg.svc-picks[0].index != 0; chosen(i) => { Cfg.svc-pick(1, i); } }
             }
             Sep {}
             Row {
-                title: "И просто каждые";
-                indent: 20px;
-                Amount { value <=> Cfg.svc-every; minimum: 0; maximum: 240; step: 5; unit: "мин"; zero: "нет"; enabled: Cfg.admin && Cfg.svc-auto-on; released => { Cfg.svc-changed(); } }
+                title: "И по таймеру каждые";
+                Choice { options: Cfg.svc-picks[2].options; selected: Cfg.svc-picks[2].index; enabled: Cfg.admin; chosen(i) => { Cfg.svc-pick(2, i); } }
             }
         }
     }

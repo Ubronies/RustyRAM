@@ -11,7 +11,7 @@ use rustyram::service::server::now_s;
 use rustyram::{fullscreen, hotkey};
 use crate::install;
 use crate::settings_ui::{self, Section};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 use rustyram::{applog, clean, mem, trayicon};
 use std::cell::RefCell;
@@ -76,11 +76,46 @@ pub struct App {
     svc_up: bool,
     last_pause_sent: Option<u64>,
     was_fullscreen: bool,
+    /// после «Поджать»: pid → (отметка, удалось, когда) — видно в обоих окнах несколько секунд
+    pub trimmed: HashMap<u32, (String, bool, Instant)>,
+    /// последняя очистка: (освобождено байт, когда)
+    pub last_clean: Option<(u64, Instant)>,
 }
 
+/// Сколько секунд держится отметка «−640 МБ» у строки.
+const BADGE_S: u64 = 8;
+
 impl App {
-    /// Настройки автоочистки поменялись — планировщику.
-    pub fn apply_auto(&mut self) { self.sched.set_config(self.settings.auto); }
+    /// Настройки автоочистки поменялись — планировщику и подменю трея.
+    pub fn apply_auto(&mut self) {
+        self.sched.set_config(self.settings.auto);
+        tray::set_threshold(settings_ui::current(self.settings.auto, 0));
+    }
+
+    /// Отметка у строки процесса, пока свежая: (текст, удалось).
+    pub fn badge(&self, pid: u32) -> (String, bool) {
+        match self.trimmed.get(&pid) {
+            Some((t, ok, at)) if at.elapsed().as_secs() < BADGE_S => (t.clone(), *ok),
+            _ => (String::new(), true),
+        }
+    }
+
+    /// Итог последней очистки для окон: («2,4 ГБ», «5 мин назад»); не было — пусто.
+    pub fn last_clean_text(&self) -> (String, String) {
+        self.last_clean.map_or_else(Default::default, |(b, at)| (popup::fmt_size(b), popup::ago(at.elapsed().as_secs())))
+    }
+}
+
+/// «Поджать» у строки: поджать, запомнить итог и показать его в окнах.
+pub fn trim(app: &Shared, pid: u32) {
+    let (text, ok) = popup::trim_badge(clean::trim_pid(pid));
+    applog::log(&format!("поджать {pid}: {text}"));
+    app.borrow_mut().trimmed.insert(pid, (text, ok, Instant::now()));
+    popup::refresh(app);
+    settings_ui::refresh(app);
+    // отметка гаснет сама
+    let a = Rc::downgrade(app);
+    slint::Timer::single_shot(Duration::from_secs(BADGE_S), move || if let Some(a) = a.upgrade() { popup::refresh(&a); settings_ui::refresh(&a); });
 }
 
 /// Зарегистрировать горячую клавишу из настроек; ошибка — строкой для окна настроек.
@@ -101,7 +136,7 @@ pub fn run(open_settings: bool) {
     // окна маленькие и живут недолго: рисуем видеокартой, нет OpenGL — программно
     let sel = || slint::BackendSelector::new().with_winit_window_attributes_hook(popup::window_attributes);
     if sel().renderer_name("femtovg".into()).select().is_err() { let _ = sel().renderer_name("software".into()).select(); }
-    let app: Shared = Rc::new(RefCell::new(App { settings: Settings::load(), hist: Ring::new(1800), last_icon: None, busy: false, leak: Tracker::new(), leaks: HashSet::new(), started: Instant::now(), ticks: 0, sched: Scheduler::new(Default::default()), svc_up: false, last_pause_sent: None, was_fullscreen: false }));
+    let app: Shared = Rc::new(RefCell::new(App { settings: Settings::load(), hist: Ring::new(1800), last_icon: None, busy: false, leak: Tracker::new(), leaks: HashSet::new(), started: Instant::now(), ticks: 0, sched: Scheduler::new(Default::default()), svc_up: false, last_pause_sent: None, was_fullscreen: false, trimmed: HashMap::new(), last_clean: None }));
     APP.with(|s| *s.borrow_mut() = Some(app.clone()));
     let a = app.clone();
     tray::install(move |cmd| on_cmd(&a, cmd));
@@ -137,7 +172,7 @@ fn tick(app: &Shared) {
         tray::set_status(trayicon::render(key.0, lvl, tray::icon_size(), key.2), &trayicon::tip(&st));
     }
     drop(a);
-    if auto_clean { start_clean(app); }
+    if auto_clean { start_clean_with(app, true); }
     popup::refresh(app);
     settings_ui::refresh(app);
 }
@@ -221,15 +256,22 @@ fn on_cmd(app: &Shared, cmd: TrayCmd) {
         TrayCmd::CheckUpdates => { settings_ui::open(app, Section::About); settings_ui::check_updates(); }
         TrayCmd::Clean | TrayCmd::Hotkey => start_clean(app),
         TrayCmd::Quit => tray::exit_now(),
+        TrayCmd::Threshold(v) => {
+            { let mut a = app.borrow_mut(); a.settings.auto = settings_ui::picked(a.settings.auto, 0, v); a.apply_auto(); }
+            settings_ui::save_and_fill(app);
+        }
     }
 }
 
-pub fn start_clean(app: &Shared) {
+pub fn start_clean(app: &Shared) { start_clean_with(app, false); }
+
+/// `auto` — автоочистка: без «тормозных» областей.
+fn start_clean_with(app: &Shared, auto: bool) {
     let areas = {
         let mut a = app.borrow_mut();
         if a.busy { return; }
         a.busy = true;
-        a.settings.areas
+        if auto { a.settings.areas.for_auto() } else { a.settings.areas }
     };
     popup::refresh(app);
     // поток не держит Rc (он не Send): результат вернётся в поток UI через event loop и APP
@@ -250,15 +292,17 @@ fn finish_clean(app: &Shared, r: Cleaned) {
         let mut a = app.borrow_mut();
         a.busy = false;
         a.settings.freed_total_mb += mb;
+        a.last_clean = Some((r.freed, Instant::now()));
         let _ = a.settings.save();
         a.settings.notify
     };
     applog::log(&format!("очистка: освобождено {mb} МБ{}", if r.failed.is_empty() { String::new() } else { format!(", не удалось: {}", r.failed.join(", ")) }));
-    let text = format!("Освобождено {mb} МБ");
-    settings_ui::cleaned(text.clone());
+    let text = format!("Освобождено {}", popup::fmt_size(r.freed));
+    let note = r.note.map(str::to_string).unwrap_or_default();
+    settings_ui::cleaned(note.clone());
     if popup::is_open() {
         // поп-ап открыт — итог видно в нём, всплывающее уведомление лишнее
-        popup::cleaned(app, match r.note { Some(n) => format!("{text}. {n}"), None => text });
+        popup::cleaned(app, note);
     } else if notify {
         tray::toast(&text, r.note.unwrap_or("Память очищена"));
     }

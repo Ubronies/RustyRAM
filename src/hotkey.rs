@@ -20,9 +20,41 @@ pub fn parse(s: &str) -> Option<(u32, u32)> {
     Some((m, vk))
 }
 
+/// Нажатое в поле горячей клавиши → строка для `parse`. `text` — как его даёт Slint (F1…F24 — U+F704…U+F71B).
+/// Русские буквы — по их месту на клавиатуре. Без модификатора или без клавиши — None.
+pub fn from_key(text: &str, ctrl: bool, alt: bool, shift: bool, win: bool) -> Option<String> {
+    const RU: &str = "йцукенгшщзфывапролдячсмить";
+    const EN: &str = "QWERTYUIOPASDFGHJKLZXCVBNM";
+    let mut it = text.chars();
+    let (c, None) = (it.next()?, it.next()) else { return None };
+    let key = match c {
+        '\u{F704}'..='\u{F71B}' => format!("F{}", c as u32 - 0xF704 + 1),
+        'a'..='z' | 'A'..='Z' | '0'..='9' => c.to_ascii_uppercase().to_string(),
+        _ => RU.chars().position(|r| r == c.to_lowercase().next().unwrap_or(c)).map(|i| EN.chars().nth(i).unwrap().to_string())?,
+    };
+    if !(ctrl || alt || shift || win) { return None; }
+    let mut s = String::new();
+    for (on, name) in [(ctrl, "Ctrl+"), (alt, "Alt+"), (shift, "Shift+"), (win, "Win+")] { if on { s.push_str(name); } }
+    Some(s + &key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn captured_names() {
+        assert_eq!(from_key("\u{F704}", true, false, false, false), Some("Ctrl+F1".into()));
+        assert_eq!(from_key("m", true, false, true, false), Some("Ctrl+Shift+M".into()));
+        assert_eq!(from_key("ь", true, true, false, false), Some("Ctrl+Alt+M".into()), "русская раскладка");
+        assert_eq!(from_key("5", false, false, false, true), Some("Win+5".into()));
+        assert_eq!(from_key("\u{F71B}", false, true, false, false), Some("Alt+F24".into()));
+        assert_eq!(from_key("m", false, false, false, false), None, "без модификатора");
+        assert_eq!(from_key("\u{0010}", true, false, false, false), None, "один Shift/Ctrl");
+        for (t, c, a, sh, w) in [("\u{F704}", true, false, false, false), ("m", true, false, true, false)] {
+            assert!(parse(&from_key(t, c, a, sh, w).unwrap()).is_some());
+        }
+    }
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_F1;
 
     #[test]

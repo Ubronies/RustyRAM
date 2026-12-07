@@ -12,7 +12,7 @@ use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum TrayCmd { Popup, Clean, Settings, CheckUpdates, Install, Quit, Hotkey }
+pub enum TrayCmd { Popup, Clean, Settings, CheckUpdates, Install, Quit, Hotkey, /** порог автоочистки из меню; 0 — выкл */ Threshold(u32) }
 
 const CLASS: &str = "RustyRAM.tray";
 const WM_TRAY: u32 = WM_APP + 1;
@@ -29,6 +29,8 @@ thread_local! {
     static WND: Cell<HWND> = const { Cell::new(null_mut()) };
     static TASKBAR: Cell<u32> = const { Cell::new(0) };
     static CAN_INSTALL: Cell<bool> = const { Cell::new(false) };
+    /// порог автоочистки для подменю (0 — выкл)
+    static THRESHOLD: Cell<u32> = const { Cell::new(0) };
     static ICON: Cell<HICON> = const { Cell::new(null_mut()) };
     static TIP: RefCell<String> = const { RefCell::new(String::new()) };
     static MUTEX: Cell<windows_sys::Win32::Foundation::HANDLE> = const { Cell::new(null_mut()) };
@@ -91,6 +93,10 @@ pub fn ask_running_to_quit() {
 
 /// Показывать ли в меню «Установить в «Пуск»».
 pub fn set_can_install(on: bool) { CAN_INSTALL.with(|c| c.set(on)); }
+pub fn set_threshold(v: u32) { THRESHOLD.with(|c| c.set(v)); }
+
+/// Пункты подменю порога: id = 100 + значение (0 — выкл).
+const THRESHOLD_ID: usize = 100;
 
 /// Окно-невидимка и значок; вызывать в потоке UI. Команды приходят в `on_cmd` после текущего сообщения.
 pub fn install(on_cmd: impl Fn(TrayCmd) + 'static) {
@@ -235,6 +241,16 @@ unsafe fn menu(h: HWND) {
             if id == 0 { AppendMenuW(m, MF_SEPARATOR, 0, null()); continue; }
             if cmd == Some(TrayCmd::Install) && !CAN_INSTALL.with(Cell::get) { continue; }
             AppendMenuW(m, MF_STRING, id, wide(text).as_ptr());
+            if id == 2 {
+                // как у Mem Reduct: порог автоочистки прямо из трея
+                let sub = CreatePopupMenu();
+                let cur = THRESHOLD.with(Cell::get);
+                for v in crate::settings_ui::choices(crate::settings_ui::THRESHOLDS, cur) {
+                    let flags = MF_STRING | if v == cur { MF_CHECKED } else { 0 };
+                    AppendMenuW(sub, flags, THRESHOLD_ID + v as usize, wide(&crate::settings_ui::label(v, "%")).as_ptr());
+                }
+                AppendMenuW(m, MF_POPUP, sub as usize, wide("Автоочистка при").as_ptr());
+            }
         }
         SetMenuDefaultItem(m, 1, 0);
         let mut p = POINT { x: 0, y: 0 };
@@ -243,7 +259,8 @@ unsafe fn menu(h: HWND) {
         let id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, null()) as usize;
         DestroyMenu(m);
         PostMessageW(h, WM_NULL, 0, 0); // MSDN: иначе меню при следующем вызове может не закрыться
-        if let Some(cmd) = MENU.iter().find(|e| e.0 == id && id != 0).and_then(|e| e.2) { send(cmd); }
+        if (THRESHOLD_ID..THRESHOLD_ID + 100).contains(&id) { send(TrayCmd::Threshold((id - THRESHOLD_ID) as u32)); }
+        else if let Some(cmd) = MENU.iter().find(|e| e.0 == id && id != 0).and_then(|e| e.2) { send(cmd); }
     }
 }
 

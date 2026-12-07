@@ -22,10 +22,19 @@ pub struct Areas {
 pub enum Preset { Quick, Deep, Custom }
 
 impl Areas {
-    /// Быстрая: рабочие наборы, низкоприоритетный standby, modified — почти не сказывается на скорости.
-    pub fn quick() -> Areas { Areas { own_ws: true, all_ws: true, modified: true, standby_low: true, ..Default::default() } }
-    pub fn deep() -> Areas {
-        Areas { own_ws: true, all_ws: true, file_cache: true, modified: true, standby: true, standby_low: true, registry: true, combine: true }
+    /// Быстрая — только то, что не замедляет работу после очистки (как маска Mem Reduct по умолчанию без кэша файлов).
+    pub fn quick() -> Areas { Areas { own_ws: true, standby_low: true, registry: true, combine: true, ..Default::default() } }
+    /// Глубокая — ещё чужие программы и кэш файлов: первое открытие файлов заметно медленнее.
+    pub fn deep() -> Areas { Areas { all_ws: true, file_cache: true, ..Areas::quick() } }
+    /// Список ожидания и изменённые страницы: после них всё открывается заново с диска — тормоза.
+    pub fn has_slow(&self) -> bool { self.standby || self.modified }
+    /// Автоочистка «тормозные» области не трогает никогда — их чистят только вручную (как «*» у Mem Reduct).
+    pub fn for_auto(self) -> Areas { Areas { standby: false, modified: false, ..self } }
+    /// Пресеты 0.1.x включали «тормозные» области — переводим на новые.
+    fn migrated(self) -> Areas {
+        let old_quick = Areas { own_ws: true, all_ws: true, modified: true, standby_low: true, ..Default::default() };
+        let old_deep = Areas { standby: true, modified: true, ..Areas::deep() };
+        if self == old_quick { Areas::quick() } else if self == old_deep { Areas::deep() } else { self }
     }
     pub fn preset(&self) -> Preset {
         if *self == Areas::quick() { Preset::Quick } else if *self == Areas::deep() { Preset::Deep } else { Preset::Custom }
@@ -37,7 +46,10 @@ impl Areas {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(default)]
 pub struct Auto {
+    /// автоочистка вообще (по порогу или таймеру)
     pub enabled: bool,
+    /// чистить по порогу; выкл — только по таймеру
+    pub threshold_on: bool,
     pub threshold_pct: u8,
     /// по порогу — не чаще раза в столько минут
     pub cooldown_min: u32,
@@ -46,7 +58,7 @@ pub struct Auto {
 }
 
 impl Default for Auto {
-    fn default() -> Self { Auto { enabled: true, threshold_pct: 90, cooldown_min: 5, every_min: 30 } }
+    fn default() -> Self { Auto { enabled: true, threshold_on: true, threshold_pct: 90, cooldown_min: 5, every_min: 30 } }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -104,6 +116,7 @@ impl Settings {
     pub fn save_to(&self, p: &Path) -> io::Result<()> { save(self, p) }
     pub fn clamped(mut self) -> Settings {
         self.auto = self.auto.clamped();
+        self.areas = self.areas.migrated();
         self.warn_pct = self.warn_pct.clamp(10, 99);
         self.danger_pct = self.danger_pct.clamp(self.warn_pct, 99);
         self
@@ -114,7 +127,7 @@ impl ServiceConfig {
     pub fn path() -> PathBuf { crate::winsys::known_folder_program_data().join("RustyRAM").join("service.json") }
     pub fn load() -> ServiceConfig { Self::load_from(&Self::path()) }
     pub fn save(&self) -> io::Result<()> { self.save_to(&Self::path()) }
-    pub fn load_from(p: &Path) -> ServiceConfig { let mut c = load::<ServiceConfig>(p); c.auto = c.auto.clamped(); c }
+    pub fn load_from(p: &Path) -> ServiceConfig { let mut c = load::<ServiceConfig>(p); c.auto = c.auto.clamped(); c.areas = c.areas.migrated(); c }
     pub fn save_to(&self, p: &Path) -> io::Result<()> { save(self, p) }
 }
 
@@ -140,7 +153,7 @@ mod tests {
     #[test]
     fn defaults_match_spec() {
         let s = Settings::default();
-        assert_eq!(s.auto, Auto { enabled: true, threshold_pct: 90, cooldown_min: 5, every_min: 30 });
+        assert_eq!(s.auto, Auto { enabled: true, threshold_on: true, threshold_pct: 90, cooldown_min: 5, every_min: 30 });
         assert_eq!(s.areas, Areas::quick());
         assert_eq!((s.warn_pct, s.danger_pct), (80, 90));
         assert_eq!(s.hotkey, "Ctrl+F1");
@@ -151,12 +164,34 @@ mod tests {
     #[test]
     fn presets_detected() {
         let q = Areas::quick();
-        assert!(q.own_ws && q.all_ws && q.standby_low && q.modified);
-        assert!(!q.standby && !q.file_cache && !q.registry && !q.combine);
+        assert_eq!(q, Areas { own_ws: true, standby_low: true, registry: true, combine: true, ..Default::default() });
+        assert_eq!(Areas::deep(), Areas { all_ws: true, file_cache: true, ..q });
         assert_eq!(q.preset(), Preset::Quick);
         assert_eq!(Areas::deep().preset(), Preset::Deep);
-        assert_eq!(Areas { registry: true, ..q }.preset(), Preset::Custom);
+        assert_eq!(Areas { standby: true, ..q }.preset(), Preset::Custom);
         assert_eq!(Areas::default().preset(), Preset::Custom);
+    }
+
+    #[test]
+    fn slow_areas_only_by_hand() {
+        assert!(!Areas::quick().has_slow() && !Areas::deep().has_slow());
+        let all = Areas { standby: true, modified: true, ..Areas::deep() };
+        assert!(all.has_slow());
+        assert_eq!(all.for_auto(), Areas::deep());
+        assert_eq!(Areas::quick().for_auto(), Areas::quick());
+    }
+
+    #[test]
+    fn old_presets_migrate() {
+        let (_d, p) = tmp();
+        // 0.1.x: «быстрая» включала изменённые страницы, «глубокая» — всё
+        write(&p, r#"{"areas":{"own_ws":true,"all_ws":true,"modified":true,"standby_low":true}}"#).unwrap();
+        assert_eq!(Settings::load_from(&p).areas, Areas::quick());
+        write(&p, r#"{"areas":{"own_ws":true,"all_ws":true,"file_cache":true,"modified":true,"standby":true,"standby_low":true,"registry":true,"combine":true}}"#).unwrap();
+        assert_eq!(Settings::load_from(&p).areas, Areas::deep());
+        assert_eq!(ServiceConfig::load_from(&p).areas, Areas::deep());
+        write(&p, r#"{"areas":{"own_ws":true,"standby":true}}"#).unwrap();
+        assert_eq!(Settings::load_from(&p).areas, Areas { own_ws: true, standby: true, ..Default::default() });
     }
 
     #[test]
@@ -186,6 +221,7 @@ mod tests {
         assert!(!s.notify);
         assert_eq!(s.auto.threshold_pct, 70);
         assert_eq!(s.auto.cooldown_min, 5);
+        assert!(s.auto.threshold_on, "старый файл без поля — порог включён");
         assert_eq!(s.hotkey, "Ctrl+F1");
     }
 
