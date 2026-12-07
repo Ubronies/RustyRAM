@@ -12,8 +12,12 @@ use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use crate::ipc::MAX_MSG;
 use crate::winsys::wide;
 
-/// Кто может подключиться: SYSTEM и администраторы — всё, вошедшие пользователи — читать и писать.
-const PIPE_SDDL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)";
+/// Кто может подключиться: SYSTEM и администраторы — всё, вошедшие пользователи — читать и писать данные
+/// (0x12008B = FILE_GENERIC_READ | FILE_WRITE_DATA). Не GW: в нём FILE_APPEND_DATA = FILE_CREATE_PIPE_INSTANCE,
+/// и любой пользователь открыл бы свой экземпляр канала и отвечал клиентам вместо службы.
+const PIPE_SDDL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12008B;;;AU)";
+/// Права клиента на канал: ровно то, что даёт PIPE_SDDL пользователям.
+pub const CLIENT_ACCESS: u32 = 0x0012_008B;
 /// Одновременных клиентов (на RDS — по одному на сессию).
 pub const MAX_INSTANCES: u32 = 64;
 
@@ -103,5 +107,46 @@ pub fn read_line(h: HANDLE, timeout: Duration) -> io::Result<Vec<u8>> {
         out.extend_from_slice(&chunk[..n as usize]);
         if out.ends_with(b"\n") { return Ok(out); }
         if out.len() > MAX_MSG { return Err(io::Error::other("слишком длинное сообщение")); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Права «Прошедших проверку» на канал (generic развёрнуты для файлов).
+    fn users_mask() -> u32 {
+        use windows_sys::Win32::Security::*;
+        use windows_sys::Win32::Storage::FileSystem::*;
+        // SAFETY: SDDL-константа; ACE читаем внутри дескриптора, потом LocalFree
+        unsafe {
+            let mut sd = std::ptr::null_mut();
+            assert_ne!(ConvertStringSecurityDescriptorToSecurityDescriptorW(wide(PIPE_SDDL).as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()), 0);
+            let (mut present, mut dacl, mut def) = (0, std::ptr::null_mut(), 0);
+            GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut def);
+            let mut mask = 0;
+            for i in 0..(*dacl).AceCount as u32 {
+                let mut ace = std::ptr::null_mut();
+                GetAce(dacl, i, &mut ace);
+                let ace = ace as *const ACCESS_ALLOWED_ACE;
+                if IsWellKnownSid(std::ptr::addr_of!((*ace).SidStart).cast_mut().cast(), WinAuthenticatedUserSid) != 0 { mask |= (*ace).Mask; }
+            }
+            let map = GENERIC_MAPPING { GenericRead: FILE_GENERIC_READ, GenericWrite: FILE_GENERIC_WRITE, GenericExecute: FILE_GENERIC_EXECUTE, GenericAll: FILE_ALL_ACCESS };
+            MapGenericMask(&mut mask, &map);
+            LocalFree(sd);
+            mask
+        }
+    }
+
+    /// Обычный пользователь не может открыть свой экземпляр канала службы и выдать себя за неё
+    /// (FILE_CREATE_PIPE_INSTANCE = FILE_APPEND_DATA). Проверяем дескриптор: создатель канала
+    /// в тесте сам владелец, и Windows пускает его в обход DACL — живой тест тут ничего не докажет.
+    #[test]
+    fn users_cannot_add_instances() {
+        use windows_sys::Win32::Storage::FileSystem::{FILE_APPEND_DATA, FILE_READ_DATA, FILE_WRITE_DATA};
+        let m = users_mask();
+        assert_eq!(m & FILE_APPEND_DATA, 0, "{m:#x}");
+        assert_eq!(m & (FILE_READ_DATA | FILE_WRITE_DATA), FILE_READ_DATA | FILE_WRITE_DATA, "{m:#x}");
+        assert_eq!(CLIENT_ACCESS & !m, 0, "клиент просит больше, чем дают");
     }
 }

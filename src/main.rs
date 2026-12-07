@@ -32,7 +32,8 @@ fn main() {
     use rustyram::service::{install, run};
     // служебные режимы — без окон: их запускают и скрипты/GPO; итог — код возврата и журнал службы
     let done = |what: &str, r: Result<(), String>| {
-        let log = |m: &str| rustyram::applog::log_to(&install::log_path(), m);
+        // без прав папки нет — не создаём её от имени пользователя (он стал бы владельцем)
+        let log = |m: &str| if install::trusted(&install::data_dir()) { rustyram::applog::log_to(&install::log_path(), m) };
         match r {
             Ok(()) => { log(&format!("{what}: готово")); std::process::exit(0) }
             Err(e) => { log(&format!("{what}: {e}")); std::process::exit(1) }

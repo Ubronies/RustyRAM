@@ -201,6 +201,7 @@ fn hint(svc: i32, admin: bool, needs_service: bool) -> &'static str {
     match (svc, needs_service) {
         (2 | 4, true) => "Без службы чищу только ваши программы",
         (3, _) => "Служба устарела — обновите её",
+        (6, _) => "Служба новее программы — обновите программу",
         (1, true) if !admin => "Системную память чистит служба сама, вручную — администратор",
         _ => "",
     }
@@ -312,5 +313,6 @@ mod tests {
         assert_eq!(hint(2, false, false), "");
         assert_eq!(hint(1, true, true), "");
         assert!(hint(1, false, true).contains("администратор"));
+        assert_eq!(hint(6, true, false), "Служба новее программы — обновите программу");
     }
 }

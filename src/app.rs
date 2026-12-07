@@ -31,13 +31,14 @@ pub fn clean_now(areas: Areas) -> Cleaned {
     let mut note = None;
     if areas.needs_service() {
         match Conn::open(TIMEOUT) {
-            Ok(mut c) if c.is_admin() => match c.call(Request::Clean { areas }) {
+            Ok(mut c) if c.is_admin() => match c.clean(areas) {
                 Ok(Response::Cleaned { failed: f, .. }) => failed = f,
                 Ok(r) => failed.push(format!("служба: {r:?}")),
                 Err(e) => failed.push(format!("служба: {e:?}")),
             },
             Ok(_) => note = Some("Системную очистку делает служба сама; вручную — только администратор"),
             Err(SvcErr::Outdated { .. }) => note = Some("Служба устарела — переустановите её"),
+            Err(SvcErr::Newer { .. }) => note = Some("Служба новее программы — обновите программу"),
             Err(_) => note = Some("Без службы чищу только ваши программы"),
         }
     }
@@ -45,13 +46,15 @@ pub fn clean_now(areas: Areas) -> Cleaned {
     Cleaned { freed: mem::status().avail.saturating_sub(before), failed, note }
 }
 
-/// Служба для экрана: (0 — проверяю, 1 — работает, 2 — не установлена, 3 — устарела, 4 — не отвечает; служба считает нас админом).
+/// Служба для экрана: (0 — проверяю, 1 — работает, 2 — не установлена, 3 — устарела, 4 — не отвечает,
+/// 6 — новее программы; служба считает нас админом). 5 — «устанавливаю» — ставит сам экран.
 /// Блокирует до 2 с: звать из фонового потока.
 pub fn service_state() -> (i32, bool) {
     match Conn::open(TIMEOUT) {
         Ok(c) => (1, c.is_admin()),
         Err(SvcErr::NotInstalled) => (2, false),
         Err(SvcErr::Outdated { .. }) => (3, false),
+        Err(SvcErr::Newer { .. }) => (6, false),
         Err(_) => (4, false),
     }
 }
@@ -171,16 +174,26 @@ fn probe_service() {
 
 /// «Установить в «Пуск»»: копия в профиль, ярлыки; запустить её и уйти.
 pub fn install_to_start() {
-    match install::install() {
-        Ok(exe) => {
-            tray::release();
-            match install::launch(&exe, install::SETTINGS_ARG) {
-                Ok(()) => tray::exit_now(),
-                Err(e) => tray::toast("RustyRAM", &format!("Установлено, но не запустилось: {e}")),
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if BUSY.swap(true, Ordering::SeqCst) { return; } // второй щелчок, пока ставится
+    // копирование и ярлыки через PowerShell — секунды; трей и окна не должны замирать
+    std::thread::spawn(|| {
+        let r = install::install();
+        let _ = slint::invoke_from_event_loop(move || {
+            BUSY.store(false, Ordering::SeqCst);
+            match r {
+                Ok(exe) => {
+                    tray::release();
+                    match install::launch(&exe, install::SETTINGS_ARG) {
+                        Ok(()) => tray::exit_now(),
+                        Err(e) => tray::toast("RustyRAM", &format!("Установлено, но не запустилось: {e}")),
+                    }
+                }
+                Err(e) => tray::toast("Не удалось установить", &e),
             }
-        }
-        Err(e) => tray::toast("Не удалось установить", &e),
-    }
+        });
+    });
 }
 
 /// Раз в минуту: кто из своих программ растёт уже час — уведомить один раз и пометить в «Процессах».

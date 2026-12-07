@@ -25,22 +25,26 @@ impl State {
         State { sched: Scheduler::new(cfg.auto), cfg, cfg_path, last_clean_s: None, freed_total_mb: 0, server_sku, cleaner, log }
     }
 
-    /// Очистить и запомнить итог.
+    /// Очистить и запомнить итог (под замком — только для тестов; служба зовёт `clean_shared`).
     pub fn clean(&mut self, areas: Areas, now_s: u64, why: &str) -> Report {
         // свои процессы службы (SYSTEM) пользователю не интересны
         let r = (self.cleaner)(Areas { own_ws: false, ..areas });
+        self.record(&r, now_s, why);
+        r
+    }
+
+    fn record(&mut self, r: &Report, now_s: u64, why: &str) {
         self.last_clean_s = Some(now_s);
         self.freed_total_mb += r.freed / (1024 * 1024);
         (self.log)(&format!("очистка ({why}): освобождено {} МБ{}", r.freed / (1024 * 1024),
             if r.failed.is_empty() { String::new() } else { format!(", не удалось: {}", r.failed.join(", ")) }));
-        r
     }
 
     /// Ответ на запрос клиента.
     pub fn respond(&mut self, req: Request, admin: bool, now_s: u64) -> Response {
         if let Err(why) = super::authorize(&req, admin) { return Response::Denied { why }; }
         match req {
-            Request::Hello { .. } => Response::Hello { proto: ipc::PROTO, version: env!("CARGO_PKG_VERSION").into(), is_admin: admin },
+            Request::Hello { proto, .. } => Response::Hello { proto: ipc::answer_proto(proto, ipc::PROTO), version: env!("CARGO_PKG_VERSION").into(), is_admin: admin },
             Request::Status => Response::Status {
                 paused: self.sched.paused(now_s),
                 last_clean_s: self.last_clean_s.map(|t| now_s.saturating_sub(t)),
@@ -64,6 +68,25 @@ impl State {
                 Err(e) => Response::Error { why: format!("не сохранить настройки: {e}") },
             },
         }
+    }
+}
+
+/// Очистка без замка на всё время: глубокая идёт секунды, а Hello/Status других сессий ждать не должны.
+pub fn clean_shared(state: &Mutex<State>, areas: Areas, now_s: u64, why: &str) -> Report {
+    let cleaner = state.lock().unwrap().cleaner;
+    let r = cleaner(Areas { own_ws: false, ..areas });
+    state.lock().unwrap().record(&r, now_s, why);
+    r
+}
+
+/// Ответ клиенту: очистка — через `clean_shared`, остальное — под замком.
+pub fn handle(state: &Mutex<State>, req: Request, admin: bool, now_s: u64) -> Response {
+    match req {
+        Request::Clean { areas } if super::authorize(&req, admin).is_ok() => {
+            let r = clean_shared(state, areas, now_s, "по просьбе администратора");
+            Response::Cleaned { freed: r.freed, failed: r.failed.iter().map(|s| s.to_string()).collect() }
+        }
+        req => state.lock().unwrap().respond(req, admin, now_s),
     }
 }
 
@@ -109,7 +132,7 @@ fn serve(pipe: crate::pipeio::Owned, state: Arc<Mutex<State>>) {
         // кто клиент — узнаём после первого чтения (так требует ImpersonateNamedPipeClient)
         let admin = *admin.get_or_insert_with(|| client_is_admin(pipe.0));
         let resp = match ipc::decode::<Request>(&line) {
-            Ok(req) => state.lock().unwrap().respond(req, admin, now_s()),
+            Ok(req) => handle(&state, req, admin, now_s()),
             Err(e) => Response::Error { why: e },
         };
         if crate::pipeio::write_all(pipe.0, &ipc::encode(&resp), Duration::from_secs(5)).is_err() { break; }
@@ -156,6 +179,24 @@ mod tests {
 
     fn st(dir: &tempfile::TempDir, server: bool) -> State {
         State::new(ServiceConfig::default(), dir.path().join("service.json"), server, fake_clean, quiet)
+    }
+
+    fn slow_clean(_: Areas) -> Report { std::thread::sleep(Duration::from_millis(600)); Report { freed: 1024 * 1024, failed: vec![] } }
+
+    /// Долгая очистка не держит состояние: Hello/Status других сессий отвечают сразу.
+    #[test]
+    fn clean_does_not_hold_lock() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Arc::new(Mutex::new(State::new(ServiceConfig::default(), d.path().join("service.json"), false, slow_clean, quiet)));
+        let t = { let s = s.clone(); std::thread::spawn(move || handle(&s, Request::Clean { areas: Areas::deep() }, true, 0)) };
+        std::thread::sleep(Duration::from_millis(100));
+        let at = std::time::Instant::now();
+        let r = handle(&s, Request::Status, false, 1);
+        assert!(at.elapsed() < Duration::from_millis(200), "Status ждал очистку {:?}", at.elapsed());
+        assert!(matches!(r, Response::Status { .. }));
+        assert!(matches!(t.join().unwrap(), Response::Cleaned { freed: 1048576, .. }));
+        assert_eq!(s.lock().unwrap().freed_total_mb, 1);
+        assert!(matches!(handle(&s, Request::Clean { areas: Areas::deep() }, false, 2), Response::Denied { .. }));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Служба для SCM: регистрация, цикл автоочистки, канал, самообновление раз в сутки.
-use super::server::{State, listen, now_s};
+use super::server::{State, clean_shared, listen, now_s};
 use crate::settings::ServiceConfig;
 use crate::winsys::wide;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
@@ -66,6 +66,8 @@ fn is_server_sku() -> bool {
 }
 
 fn work() {
+    // чужая папка настроек = запись SYSTEM по чужим ссылкам; не вышло починить — молча не работаем
+    if super::install::secure_data_dir().is_err() { return; }
     let path = ServiceConfig::path();
     let state = Arc::new(Mutex::new(State::new(ServiceConfig::load_from(&path), path, is_server_sku(), crate::clean::system, log)));
     log(&format!("служба {} запущена", env!("CARGO_PKG_VERSION")));
@@ -74,13 +76,10 @@ fn work() {
     let mut next_update = now_s() + UPDATE_FIRST_S;
     while !STOP.load(Ordering::Relaxed) {
         let now = now_s();
-        {
-            let mut st = state.lock().unwrap();
-            let load = crate::mem::status().load_pct;
-            if let Some(why) = st.sched.due(now, load) {
-                let areas = st.cfg.areas;
-                st.clean(areas, now, match why { crate::auto::Why::Threshold => "порог", crate::auto::Why::Timer => "таймер" });
-            }
+        let load = crate::mem::status().load_pct;
+        let due = { let mut st = state.lock().unwrap(); st.sched.due(now, load).map(|why| (why, st.cfg.areas)) };
+        if let Some((why, areas)) = due {
+            clean_shared(&state, areas, now, match why { crate::auto::Why::Threshold => "порог", crate::auto::Why::Timer => "таймер" });
         }
         if now >= next_update {
             next_update = now + UPDATE_EVERY_S;

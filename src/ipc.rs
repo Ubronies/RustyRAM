@@ -44,7 +44,11 @@ pub fn decode<T: DeserializeOwned>(b: &[u8]) -> Result<T, String> {
 }
 
 /// Понимаем текущую версию протокола и предыдущую.
-pub fn proto_ok(p: u32) -> bool { p >= 1 && (p == PROTO || p + 1 == PROTO) }
+pub fn proto_ok(p: u32) -> bool { compatible(p, PROTO) }
+fn compatible(p: u32, ours: u32) -> bool { p >= 1 && (p == ours || p + 1 == ours) }
+
+/// Служба отвечает клиенту на его версии, если её понимает; иначе — своей (клиент сам решит, кто устарел).
+pub fn answer_proto(client: u32, ours: u32) -> u32 { if compatible(client, ours) { client } else { ours } }
 
 #[cfg(test)]
 mod tests {
@@ -69,6 +73,16 @@ mod tests {
             Response::Denied { why: "нет".into() }, Response::Error { why: "x".into() },
         ];
         for r in resps { assert_eq!(decode::<Response>(&encode(&r)).unwrap(), r); }
+    }
+
+    #[test]
+    fn answer_in_client_proto() {
+        // служба версии 2 понимает клиента версии 1 и отвечает ему на его версии
+        assert_eq!(answer_proto(1, 2), 1);
+        assert_eq!(answer_proto(2, 2), 2);
+        // незнакомый клиент получает версию службы — и сам решает, кто устарел
+        assert_eq!(answer_proto(3, 2), 2);
+        assert_eq!(answer_proto(0, 2), 2);
     }
 
     #[test]

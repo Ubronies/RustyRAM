@@ -9,7 +9,7 @@ pub const NAME: &str = "RustyRAM";
 const DISPLAY: &str = "RustyRAM — очистка памяти";
 const DESCRIPTION: &str = "Помощник RustyRAM: очищает память по порогу и таймеру и по просьбе администратора.";
 /// Настройки и журнал службы: SYSTEM и админы — всё, вошедшие пользователи — только читать.
-const DATA_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;AU)";
+const DATA_SDDL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;AU)";
 
 pub fn service_dir() -> PathBuf { crate::winsys::known_folder_program_files().join("RustyRAM") }
 pub fn service_exe() -> PathBuf { service_dir().join("RustyRAM.exe") }
@@ -87,12 +87,38 @@ fn copy_exe(from: &Path, to: &Path) -> Result<(), String> {
     Err(last)
 }
 
-/// Закрыть папку настроек службы от записи пользователями.
-fn secure_data_dir() -> Result<(), String> {
+/// Папке можно доверять: настоящая папка (не junction/симлинк), владелец — SYSTEM или «Администраторы».
+/// Чужой владелец вернёт себе права в любой момент и подсунет ссылку — SYSTEM писал бы куда угодно.
+pub fn trusted(dir: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::*;
+    use windows_sys::Win32::Security::*;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    let Ok(m) = std::fs::symlink_metadata(dir) else { return false };
+    if !m.is_dir() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 { return false; }
+    // SAFETY: выходные указатели; дескриптор освобождаем LocalFree, owner указывает внутрь него
+    unsafe {
+        let (mut owner, mut sd) = (std::ptr::null_mut(), std::ptr::null_mut());
+        if GetNamedSecurityInfoW(wide(&dir.to_string_lossy()).as_ptr(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION,
+            &mut owner, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut sd) != 0 { return false; }
+        let ok = IsWellKnownSid(owner, WinLocalSystemSid) != 0 || IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0;
+        LocalFree(sd);
+        ok
+    }
+}
+
+/// Папка настроек службы: чужую (создал пользователь до установки, или ссылку) — убрать в сторону,
+/// свою — владелец «Администраторы», запись только SYSTEM и админам. Зовут установка и служба при старте.
+pub fn secure_data_dir() -> Result<(), String> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Authorization::*;
     use windows_sys::Win32::Security::*;
     let dir = data_dir();
+    if std::fs::symlink_metadata(&dir).is_ok() && !trusted(&dir) {
+        let aside = dir.with_file_name(format!("RustyRAM.untrusted-{}", crate::service::server::now_s()));
+        std::fs::rename(&dir, &aside).map_err(|e| format!("{} принадлежит не администратору и не убирается: {e}", dir.display()))?;
+    }
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     // SAFETY: дескриптор от ConvertString…, DACL указывает внутрь него; освобождаем LocalFree
     unsafe {
@@ -102,8 +128,10 @@ fn secure_data_dir() -> Result<(), String> {
         }
         let (mut present, mut dacl, mut def) = (0, std::ptr::null_mut(), 0);
         GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut def);
+        let (mut owner, mut odef) = (std::ptr::null_mut(), 0);
+        GetSecurityDescriptorOwner(sd, &mut owner, &mut odef);
         let r = SetNamedSecurityInfoW(wide(&dir.to_string_lossy()).as_ptr().cast_mut(), SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), dacl, std::ptr::null_mut());
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, owner, std::ptr::null_mut(), dacl, std::ptr::null_mut());
         LocalFree(sd);
         if r != 0 { return Err(format!("права на {}: ошибка {r}", dir.display())); }
     }
@@ -172,4 +200,25 @@ pub fn restart_service() -> Result<(), String> {
     let s = open(&m).ok_or("службы нет")?;
     stop(&s);
     start(&s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn untrusted_data_dirs() {
+        // ProgramData принадлежит SYSTEM — доверяем
+        assert!(trusted(&crate::winsys::known_folder_program_data()));
+        let d = tempfile::tempdir().unwrap();
+        assert!(!trusted(&d.path().join("нет")), "несуществующая");
+        // папку создал обычный пользователь — он владелец и вернёт себе права
+        // SAFETY: без аргументов
+        if unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() } == 0 { assert!(!trusted(d.path()), "своя папка"); }
+        // junction ведёт куда угодно — SYSTEM писал бы по ссылке
+        let j = d.path().join("j");
+        let ok = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&j).arg(crate::winsys::known_folder_program_data())
+            .output().unwrap().status.success();
+        assert!(ok && !trusted(&j), "junction");
+    }
 }
