@@ -138,7 +138,7 @@ fn process_sid(h: HANDLE) -> Option<Vec<u8>> {
     }
 }
 
-/// Для каждого процесса того же пользователя и той же сессии: хэндл (QUERY_LIMITED | SET_QUOTA | VM_READ) и pid.
+/// Для каждого процесса того же пользователя и той же сессии: хэндл (QUERY_LIMITED | SET_QUOTA) и pid.
 pub(crate) fn for_own_processes(mut f: impl FnMut(HANDLE, u32)) {
     // SAFETY: буфер pid с размером, хэндлы закрываем
     unsafe {
@@ -151,7 +151,7 @@ pub(crate) fn for_own_processes(mut f: impl FnMut(HANDLE, u32)) {
         for &pid in &pids[..bytes as usize / 4] {
             let mut session = u32::MAX;
             if pid == 0 || ProcessIdToSessionId(pid, &mut session) == 0 || session != my_session { continue; }
-            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA | PROCESS_VM_READ, 0, pid);
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA, 0, pid);
             if h.is_null() { continue; }
             if process_sid(h).as_deref() == Some(&my_sid[..]) { f(h, pid); }
             CloseHandle(h);
