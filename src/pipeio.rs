@@ -71,11 +71,15 @@ fn overlapped(h: HANDLE, timeout: Duration, start: impl FnOnce(*mut OVERLAPPED) 
 }
 
 /// Дождаться клиента на экземпляре канала.
+// HANDLE — дескриптор ядра, а не указатель на данные: разыменования нет
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn accept(h: HANDLE, timeout: Duration) -> io::Result<()> {
     // SAFETY: h — серверный конец канала
     overlapped(h, timeout, |ov| unsafe { ConnectNamedPipe(h, ov) }).map(drop)
 }
 
+// HANDLE — дескриптор ядра, а не указатель на данные: разыменования нет
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn write_all(h: HANDLE, mut buf: &[u8], timeout: Duration) -> io::Result<()> {
     while !buf.is_empty() {
         // SAFETY: буфер живёт до конца операции
@@ -87,6 +91,8 @@ pub fn write_all(h: HANDLE, mut buf: &[u8], timeout: Duration) -> io::Result<()>
 }
 
 /// Читать до `\n` (не больше MAX_MSG).
+// HANDLE — дескриптор ядра, а не указатель на данные: разыменования нет
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn read_line(h: HANDLE, timeout: Duration) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut chunk = [0u8; 4096];

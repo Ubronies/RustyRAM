@@ -164,7 +164,7 @@ pub fn fmt_mb(bytes: u64) -> String {
     let s = (bytes / MB).to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 { out.push('\u{a0}'); }
+        if i > 0 && (s.len() - i).is_multiple_of(3) { out.push('\u{a0}'); }
         out.push(c);
     }
     out + "\u{a0}МБ"

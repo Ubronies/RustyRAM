@@ -124,9 +124,9 @@ fn tick(app: &Shared) {
     let mut a = app.borrow_mut();
     a.hist.push(st.load_pct);
     a.ticks += 1;
-    if a.ticks % 30 == 0 { sample_leaks(&mut a); }
-    if a.ticks % 30 == 0 { probe_service(); }
-    let auto_clean = a.ticks % 3 == 0 && auto_tick(&mut a, st.load_pct);
+    if a.ticks.is_multiple_of(30) { sample_leaks(&mut a); }
+    if a.ticks.is_multiple_of(30) { probe_service(); }
+    let auto_clean = a.ticks.is_multiple_of(3) && auto_tick(&mut a, st.load_pct);
     let lvl = trayicon::level(st.load_pct, a.settings.warn_pct, a.settings.danger_pct);
     let key = (st.load_pct.min(99), lvl, tray::light_taskbar());
     if a.last_icon != Some(key) {

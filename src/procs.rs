@@ -28,7 +28,7 @@ pub fn own() -> Vec<Proc> {
 /// Первые `n` по закрытой памяти, по убыванию.
 pub fn top(v: &[Proc], n: usize) -> Vec<Proc> {
     let mut v = v.to_vec();
-    v.sort_by(|a, b| b.private.cmp(&a.private));
+    v.sort_by_key(|p| std::cmp::Reverse(p.private));
     v.truncate(n);
     v
 }

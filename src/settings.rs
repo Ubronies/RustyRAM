@@ -170,9 +170,7 @@ mod tests {
     #[test]
     fn roundtrip() {
         let (_d, p) = tmp();
-        let mut s = Settings::default();
-        s.freed_total_mb = 1234;
-        s.areas = Areas::deep();
+        let s = Settings { freed_total_mb: 1234, areas: Areas::deep(), ..Settings::default() };
         s.save_to(&p).unwrap();
         assert_eq!(Settings::load_from(&p), s);
         let c = ServiceConfig { areas: Areas::deep(), auto: Auto { every_min: 0, ..Auto::default() } };

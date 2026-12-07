@@ -21,7 +21,7 @@ const GIB: f64 = (1u64 << 30) as f64;
 /// Число в ГБ по-русски: одна цифра после запятой, «,0» не пишем.
 pub fn gb(bytes: u64) -> String {
     let tenths = (bytes as f64 / GIB * 10.0).round() as u64;
-    if tenths % 10 == 0 { format!("{}", tenths / 10) } else { format!("{},{}", tenths / 10, tenths % 10) }
+    if tenths.is_multiple_of(10) { format!("{}", tenths / 10) } else { format!("{},{}", tenths / 10, tenths % 10) }
 }
 
 /// Где поставить поп-ап `size` (физ. пиксели) у значка `icon` на мониторе с рабочей областью `work`:

@@ -90,7 +90,7 @@ pub fn open(app: &Shared, section: Section) {
     check_service();
     let _ = w.show();
     w.set_mica(chrome(w.window(), dark));
-    let _ = w.window().set_minimized(false);
+    w.window().set_minimized(false);
     // SAFETY: своё окно; право на передний план даёт клик по трею
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(crate::popup::hwnd_of(w.window()) as _) };
 }

@@ -22,8 +22,10 @@ const WM_SHOW: u32 = WM_APP + 2;
 const WM_EXIT: u32 = WM_APP + 3;
 const HOTKEY_ID: i32 = 1;
 
+type Handler = Box<dyn Fn(TrayCmd)>;
+
 thread_local! {
-    static HANDLER: RefCell<Option<Box<dyn Fn(TrayCmd)>>> = const { RefCell::new(None) };
+    static HANDLER: RefCell<Option<Handler>> = const { RefCell::new(None) };
     static WND: Cell<HWND> = const { Cell::new(null_mut()) };
     static TASKBAR: Cell<u32> = const { Cell::new(0) };
     static CAN_INSTALL: Cell<bool> = const { Cell::new(false) };
