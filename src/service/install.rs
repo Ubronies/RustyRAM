@@ -184,14 +184,31 @@ pub fn install_service() -> Result<(), String> {
 /// Остановить и удалить службу; настройки в ProgramData остаются.
 pub fn uninstall_service() -> Result<(), String> {
     let m = scm()?;
-    let Some(s) = open(&m) else { return Ok(()) };
-    stop(&s);
-    // SAFETY: хэндл службы с DELETE
-    if unsafe { DeleteService(s.0) } == 0 { return Err(last_err("служба не удалилась")); }
-    drop(s);
-    // запущены из этой папки — exe останется, это не страшно
-    let _ = std::fs::remove_dir_all(service_dir());
+    if let Some(s) = open(&m) {
+        stop(&s);
+        // SAFETY: хэндл службы с DELETE
+        if unsafe { DeleteService(s.0) } == 0 { return Err(last_err("служба не удалилась")); }
+    }
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    remove_service_files(&service_dir(), &me);
     Ok(())
+}
+
+/// Убрать папку службы в Program Files. Запущены из неё («Удалить службу» зовёт exe службы) —
+/// свой exe не удалить, пока работает: cmd подождёт ~2 с, пока мы выйдем. Иначе — сразу,
+/// с повторами: остановленная служба отпускает exe не мгновенно.
+fn remove_service_files(dir: &Path, me: &Path) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if me.starts_with(dir) {
+        let _ = std::process::Command::new("cmd").raw_arg(format!("/c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"", dir.display()))
+            .current_dir(std::env::temp_dir()).creation_flags(CREATE_NO_WINDOW).spawn();
+        return;
+    }
+    for _ in 0..20 {
+        if std::fs::remove_dir_all(dir).is_ok() || !dir.exists() { return; }
+        std::thread::sleep(Duration::from_millis(250));
+    }
 }
 
 /// Перезапуск после самообновления (запускается службой отдельным процессом).
@@ -205,6 +222,26 @@ pub fn restart_service() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Удаляем службу из её же exe — файл занят, удаляем после выхода; из другого exe — сразу.
+    #[test]
+    fn service_files_removed() {
+        let d = tempfile::tempdir().unwrap();
+        let now = d.path().join("now");
+        std::fs::create_dir_all(&now).unwrap();
+        std::fs::write(now.join("RustyRAM.exe"), b"x").unwrap();
+        remove_service_files(&now, &d.path().join("elsewhere.exe"));
+        assert!(!now.exists(), "из другого exe — сразу");
+
+        let later = d.path().join("later");
+        std::fs::create_dir_all(&later).unwrap();
+        std::fs::write(later.join("RustyRAM.exe"), b"x").unwrap();
+        remove_service_files(&later, &later.join("RustyRAM.exe"));
+        assert!(later.exists(), "свой exe ещё работает — не сразу");
+        let t = Instant::now();
+        while later.exists() && t.elapsed() < Duration::from_secs(10) { std::thread::sleep(Duration::from_millis(200)); }
+        assert!(!later.exists(), "после выхода — удалена");
+    }
 
     #[test]
     fn untrusted_data_dirs() {
