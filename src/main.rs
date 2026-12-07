@@ -12,7 +12,7 @@ mod tray;
 mod test_ui;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Mode { Tray, Service, InstallService, UninstallService, RestartService, Settings, Uninstall }
+enum Mode { Tray, Service, InstallService, UninstallService, RestartService, AdminTask(bool), Settings, Uninstall }
 
 /// Первый аргумент выбирает роль; неизвестное — обычный запуск в трее.
 fn mode(args: &[String]) -> Mode {
@@ -21,6 +21,7 @@ fn mode(args: &[String]) -> Mode {
         Some("--install-service") => Mode::InstallService,
         Some("--uninstall-service") => Mode::UninstallService,
         Some("--restart-service") => Mode::RestartService,
+        Some("--admin-task") => Mode::AdminTask(args.get(1).map(String::as_str) == Some("on")),
         Some("--settings") => Mode::Settings,
         Some("--uninstall") => Mode::Uninstall,
         _ => Mode::Tray,
@@ -44,8 +45,10 @@ fn main() {
         Mode::InstallService => done("установка службы", install::install_service()),
         Mode::UninstallService => done("удаление службы", install::uninstall_service()),
         Mode::RestartService => done("перезапуск службы", install::restart_service()),
-        Mode::Tray => if !crate::install::take_over() { app::run(false) },
-        Mode::Settings => app::run(true),
+        Mode::AdminTask(on) => std::process::exit(app::set_admin_task(on).is_err() as i32),
+        // --after: нас запустила прошлая копия, которая сейчас выходит, — дождаться её
+        Mode::Tray => if !crate::install::take_over() { app::run(false, args.iter().any(|a| a == "--after")) },
+        Mode::Settings => app::run(true, false),
         Mode::Uninstall => crate::install::uninstall(),
     }
 }
@@ -63,6 +66,9 @@ mod tests {
         assert_eq!(m(&["--install-service"]), Mode::InstallService);
         assert_eq!(m(&["--uninstall-service"]), Mode::UninstallService);
         assert_eq!(m(&["--restart-service"]), Mode::RestartService);
+        assert_eq!(m(&["--admin-task", "on"]), Mode::AdminTask(true));
+        assert_eq!(m(&["--admin-task", "off"]), Mode::AdminTask(false));
+        assert_eq!(m(&["--after"]), Mode::Tray);
         assert_eq!(m(&["--settings"]), Mode::Settings);
         assert_eq!(m(&["--uninstall"]), Mode::Uninstall);
         assert_eq!(m(&["--junk"]), Mode::Tray);

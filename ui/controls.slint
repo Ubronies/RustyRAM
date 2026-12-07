@@ -398,6 +398,7 @@ export component Button inherits Rectangle {
     in property <bool> primary;
     in property <bool> enabled: true;
     in property <string> glyph; // optional Segoe Fluent icon before the text
+    in property <bool> shield; // нужны права администратора: щит UAC перед текстом
     callback clicked;
     height: 32px;
     min-width: row.preferred-width + 28px;
@@ -413,8 +414,14 @@ export component Button inherits Rectangle {
     row := HorizontalLayout {
         alignment: center;
         spacing: 8px;
-        if root.glyph != "": Text {
-            text: root.glyph;
+        if root.shield && Theme.shield.width > 0: Image {
+            source: Theme.shield;
+            width: 16px;
+            height: 16px;
+            y: (parent.height - self.height) / 2;
+        }
+        if root.glyph != "" || (root.shield && Theme.shield.width == 0): Text {
+            text: root.glyph != "" ? root.glyph : "\u{EA18}";
             color: root.primary ? Theme.on-accent : Theme.text;
             font-family: Theme.icons;
             font-size: 14px;

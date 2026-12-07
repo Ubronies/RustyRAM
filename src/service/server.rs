@@ -146,21 +146,31 @@ fn client_is_admin(pipe: windows_sys::Win32::Foundation::HANDLE) -> bool {
     use windows_sys::Win32::Security::*;
     use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
     use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
-    // SAFETY: токен открываем под олицетворением и сразу возвращаемся к себе; буферы с запасом и выравниванием
+    // SAFETY: токен открываем под олицетворением и сразу возвращаемся к себе
     unsafe {
         if ImpersonateNamedPipeClient(pipe) == 0 { return false; }
         let mut tok = std::ptr::null_mut();
         let opened = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut tok) != 0;
         RevertToSelf();
         if !opened { return false; }
-        let tok = crate::pipeio::Owned(tok);
+        token_is_admin(crate::pipeio::Owned(tok).0)
+    }
+}
+
+/// Владелец токена — в группе «Администраторы» (даже если UAC сейчас её не включил).
+/// # Safety
+/// `tok` — открытый токен с правом TOKEN_QUERY.
+pub unsafe fn token_is_admin(tok: windows_sys::Win32::Foundation::HANDLE) -> bool {
+    use windows_sys::Win32::Security::*;
+    // SAFETY: буферы с запасом и выравниванием
+    unsafe {
         let mut admins = [0u64; 16];
         let mut alen = size_of_val(&admins) as u32;
         if CreateWellKnownSid(WinBuiltinAdministratorsSid, std::ptr::null_mut(), admins.as_mut_ptr().cast(), &mut alen) == 0 { return false; }
         let mut n = 0u32;
-        GetTokenInformation(tok.0, TokenGroups, std::ptr::null_mut(), 0, &mut n);
+        GetTokenInformation(tok, TokenGroups, std::ptr::null_mut(), 0, &mut n);
         let mut buf = vec![0u64; (n as usize).div_ceil(8)];
-        if GetTokenInformation(tok.0, TokenGroups, buf.as_mut_ptr().cast(), n, &mut n) == 0 { return false; }
+        if GetTokenInformation(tok, TokenGroups, buf.as_mut_ptr().cast(), n, &mut n) == 0 { return false; }
         let g = &*(buf.as_ptr() as *const TOKEN_GROUPS);
         let list = std::slice::from_raw_parts(g.Groups.as_ptr(), g.GroupCount as usize);
         let groups: Vec<(bool, u32)> = list.iter().map(|x| (EqualSid(x.Sid, admins.as_mut_ptr().cast()) != 0, x.Attributes)).collect();

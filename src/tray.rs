@@ -64,6 +64,26 @@ pub fn single() -> bool {
     }
 }
 
+/// Программа в этой сессии уже запущена (кем угодно из нас).
+pub fn running() -> bool {
+    use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE as SYNCHRONIZE};
+    // SAFETY: имя с NUL; хэндл закрываем сразу
+    unsafe {
+        let m = OpenMutexW(SYNCHRONIZE, 0, wide(r"Local\RustyRAM.single").as_ptr());
+        if m.is_null() { return false; }
+        CloseHandle(m);
+        true
+    }
+}
+
+/// Подождать (до 10 с), пока прошлая копия выйдет и отпустит значок и горячую клавишу.
+pub fn wait_previous() {
+    for _ in 0..100 {
+        if !running() { return; }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// Отпустить «я уже запущена» перед стартом новой копии (после обновления или установки).
 pub fn release() {
     let m = MUTEX.with(|c| c.replace(null_mut()));
@@ -109,7 +129,11 @@ pub fn install(on_cmd: impl Fn(TrayCmd) + 'static) {
         RegisterClassW(&wc);
         let h = CreateWindowExW(0, class.as_ptr(), null(), 0, 0, 0, 0, 0, null_mut(), null_mut(), inst, null());
         WND.with(|w| w.set(h));
-        TASKBAR.with(|t| t.set(RegisterWindowMessageW(tb.as_ptr())));
+        let taskbar = RegisterWindowMessageW(tb.as_ptr());
+        TASKBAR.with(|t| t.set(taskbar));
+        // запущены с правами администратора — Windows (UIPI) не пропустит к нам сообщения обычных процессов:
+        // «покажись» от второго запуска, «выйди» от удаления и Проводник, пересоздавший панель задач
+        for m in [WM_SHOW, WM_EXIT, taskbar] { ChangeWindowMessageFilterEx(h, m, MSGFLT_ALLOW, null_mut()); }
         apply(h, NIM_ADD);
     }
 }

@@ -151,6 +151,7 @@ pub fn open(app: &Shared, section: Section) {
     let dark = winsys::system_dark();
     w.global::<Theme>().set_dark(dark);
     w.global::<Theme>().set_win10(winsys::is_win10());
+    w.global::<Theme>().set_shield(crate::popup::shield());
     w.set_page(section as i32);
     fill(app, &w);
     check_service();
@@ -219,6 +220,7 @@ fn wire(app: &Shared, w: &SettingsWindow) {
     });
     cfg.on_install(|| elevated("--install-service"));
     cfg.on_uninstall(|| elevated("--uninstall-service"));
+    cfg.on_start_service(|| elevated("--restart-service"));
     cfg.on_open_log(|| {
         let p = rustyram::service::install::log_path();
         let _ = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn();
@@ -227,6 +229,9 @@ fn wire(app: &Shared, w: &SettingsWindow) {
     cfg.on_check_updates(check_updates);
     cfg.on_apply_update(apply_update);
     cfg.on_install_start(app::install_to_start);
+    cfg.on_restart_admin(app::restart_elevated);
+    let a = app.clone();
+    cfg.on_set_admin_start(move |on| app::toggle_admin_start(&a, on));
 }
 
 /// Новое сочетание: зарегистрировать сразу, занято — подсветить.
@@ -253,8 +258,13 @@ fn fill(app: &Shared, w: &SettingsWindow) {
     let (svc, admin) = SVC.with(|c| c.get());
     cfg.set_svc(svc);
     cfg.set_admin(admin);
+    let elevated = winsys::is_elevated();
+    cfg.set_elevated(elevated);
+    cfg.set_admin_member(winsys::in_admin_group());
+    cfg.set_admin_start(s.admin_start);
     cfg.set_preset(preset_index(&s.areas));
-    cfg.set_areas(area_model(s.areas, svc == 1, admin));
+    // с правами администратора чистим системное и без службы
+    cfg.set_areas(area_model(s.areas, svc == 1 || elevated, admin || elevated));
     cfg.set_picks(picks(s.auto));
     cfg.set_fullscreen(s.pause_in_fullscreen);
     cfg.set_hotkey(s.hotkey.as_str().into());
@@ -279,6 +289,8 @@ pub fn refresh(app: &Shared) {
     cfg.set_commit(share(st.commit, st.commit_limit));
     cfg.set_commit_text(format!("{} из {} ГБ", trayicon::gb(st.commit), trayicon::gb(st.commit_limit)).into());
     cfg.set_cache_text(format!("{} ГБ", trayicon::gb(st.cache)).into());
+    cfg.set_swap(share(st.swap, st.swap_total));
+    cfg.set_swap_text(if st.swap_total == 0 { "выключен".into() } else { format!("{} из {} ГБ", trayicon::gb(st.swap), trayicon::gb(st.swap_total)).into() });
     let mb = a.settings.freed_total_mb;
     cfg.set_freed_text(if mb >= 10 * 1024 { format!("{} ГБ", mb / 1024) } else { format!("{mb} МБ") }.into());
     cfg.set_busy(a.busy);
@@ -294,6 +306,7 @@ pub fn refresh(app: &Shared) {
                 name: p.name.strip_suffix(".exe").unwrap_or(&p.name).into(),
                 mb: crate::popup::fmt_mb(p.private).into(),
                 ws: crate::popup::fmt_mb(p.ws).into(),
+                swap: crate::popup::fmt_mb(p.swapped()).into(),
                 badge: badge.into(),
                 badge_ok,
             }
@@ -481,16 +494,18 @@ mod tests {
             c.set_version("0.1.0".into());
             c.set_ram(0.63); c.set_ram_text("10,1 из 16 ГБ".into());
             c.set_commit(0.45); c.set_commit_text("14,2 из 31,5 ГБ".into());
-            c.set_cache_text("4,3 ГБ".into()); c.set_freed_text("2 345 МБ".into());
+            c.set_cache_text("4,3 ГБ".into()); c.set_swap(0.28); c.set_swap_text("1,1 из 3,9 ГБ".into()); c.set_freed_text("2 345 МБ".into());
             c.set_procs(ModelRc::new(VecModel::from(vec![
-                ProcItem { pid: 1, name: "firefox".into(), mb: "2 345 МБ".into(), ws: "1 120 МБ".into(), leak: true, badge: "".into(), badge_ok: true },
-                ProcItem { pid: 2, name: "Telegram".into(), mb: "812 МБ".into(), ws: "96 МБ".into(), leak: false, badge: "−640 МБ".into(), badge_ok: true },
+                ProcItem { pid: 1, name: "firefox".into(), mb: "2 345 МБ".into(), ws: "1 120 МБ".into(), swap: "1 225 МБ".into(), leak: true, badge: "".into(), badge_ok: true },
+                ProcItem { pid: 2, name: "Telegram".into(), mb: "812 МБ".into(), ws: "96 МБ".into(), swap: "716 МБ".into(), leak: false, badge: "−640 МБ".into(), badge_ok: true },
             ])));
             c.set_areas(area_model(Areas { standby: true, ..Areas::deep() }, true, true));
             c.set_picks(picks(Auto::default()));
             c.set_hotkey("Ctrl+F1".into());
             c.set_last_freed("2,4 ГБ".into()); c.set_last_ago("только что".into());
-            c.set_svc(2); c.set_svc_log(r"C:\ProgramData\RustyRAM\service.log".into());
+            w.global::<Theme>().set_shield(crate::popup::shield());
+            c.set_admin_member(true);
+            c.set_svc(7); c.set_svc_log(r"C:\ProgramData\RustyRAM\service.log".into());
             w.show().unwrap();
             for page in 0..6 {
                 w.set_page(page);

@@ -103,6 +103,7 @@ fn show(app: &Shared) {
     let dark = winsys::system_dark();
     w.global::<Theme>().set_dark(dark);
     w.global::<Theme>().set_win10(winsys::is_win10());
+    w.global::<Theme>().set_shield(shield());
     let a = app.clone();
     w.on_clean(move || app::start_clean(&a));
     let a = app.clone();
@@ -219,13 +220,13 @@ pub fn refresh(app: &Shared) {
     let (svc, admin) = SVC.with(Cell::get);
     w.set_svc(svc);
     let note = NOTE.with(|n| n.borrow().clone());
-    w.set_note(if !note.is_empty() { note } else { hint(svc, admin, a.settings.areas.needs_service()).to_string() }.into());
+    w.set_note(if !note.is_empty() { note } else { hint(svc, admin, a.settings.areas.needs_service() && !winsys::is_elevated()).to_string() }.into());
 }
 
 /// Подсказка под кнопкой: что будет почищено при нынешней службе и правах.
 fn hint(svc: i32, admin: bool, needs_service: bool) -> &'static str {
     match (svc, needs_service) {
-        (2 | 4, true) => "Без службы чищу только ваши программы",
+        (2 | 4 | 7, true) => "Без службы чищу только ваши программы",
         (3, _) => "Служба устарела — обновите её",
         (6, _) => "Служба новее программы — обновите программу",
         (1, true) if !admin => "Системную память чистит служба сама, вручную — администратор",
@@ -251,14 +252,24 @@ fn check_service() {
 }
 
 /// «Установить службу»: запуск себя же с `--install-service` через UAC, потом — спросить службу заново.
+/// Щит UAC из Windows для кнопок «нужны права администратора»; не достали — пусто (кнопка нарисует знак шрифтом).
+pub fn shield() -> slint::Image {
+    thread_local! { static IMG: slint::Image = winsys::shield_rgba().map(|(side, px)| {
+        slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(&px, side, side))
+    }).unwrap_or_default(); }
+    IMG.with(Clone::clone)
+}
+
+/// Установить, обновить или запустить остановленную службу — через UAC.
 fn install(app: &Shared) {
+    let arg = if SVC.with(|s| s.get().0) == 7 { "--restart-service" } else { "--install-service" };
     SVC.with(|s| s.set((5, false)));
     refresh(app);
-    std::thread::spawn(|| {
-        let ok = std::env::current_exe().ok().and_then(|exe| winsys::run_elevated(&exe, "--install-service"));
+    std::thread::spawn(move || {
+        let ok = std::env::current_exe().ok().and_then(|exe| winsys::run_elevated(&exe, arg));
         let _ = slint::invoke_from_event_loop(move || {
             if ok != Some(0) {
-                NOTE.with(|n| *n.borrow_mut() = if ok.is_none() { "Установка отменена".into() } else { "Службу установить не удалось — подробности в service.log".into() });
+                NOTE.with(|n| *n.borrow_mut() = if ok.is_none() { "Отменено".into() } else { "Не получилось — подробности в service.log".into() });
             }
             check_service();
         });
@@ -320,7 +331,8 @@ mod tests {
                 .iter().enumerate().map(|(i, (n, mb))| ProcRow { pid: i as i32, name: (*n).into(), mb: fmt_mb(mb * MB).into(),
                     badge: if i == 1 { "−640\u{a0}МБ".into() } else { "".into() }, badge_ok: true }).collect();
             w.set_procs(ModelRc::new(VecModel::from(rows)));
-            w.set_svc(2);
+            w.global::<Theme>().set_shield(shield());
+            w.set_svc(if dark { 7 } else { 2 });
             w.set_note(hint(2, false, true).into());
             w.show().unwrap();
             let px = crate::test_ui::render(340, 548);

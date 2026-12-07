@@ -146,7 +146,7 @@ export component Popup inherits Window {
                     width: 8px;
                     height: 8px;
                     border-radius: 4px;
-                    background: root.svc == 1 ? Theme.green : root.svc == 0 || root.svc == 5 ? Theme.tertiary : Theme.orange;
+                    background: Theme.svc-color(root.svc);
                 }
                 Caption {
                     vertical-alignment: center;
@@ -154,11 +154,12 @@ export component Popup inherits Window {
                     horizontal-stretch: 1;
                     text: root.svc == 1 ? "Служба работает" : root.svc == 2 ? "Служба не установлена"
                         : root.svc == 3 ? "Служба устарела" : root.svc == 4 ? "Служба не отвечает"
-                        : root.svc == 5 ? "Устанавливаю службу…" : root.svc == 6 ? "Служба новее программы" : "Проверяю службу…";
+                        : root.svc == 5 ? "Подождите…" : root.svc == 6 ? "Служба новее программы"
+                        : root.svc == 7 ? "Служба остановлена" : "Проверяю службу…";
                 }
-                if root.svc == 2 || root.svc == 3: Button {
-                    glyph: "\u{EA18}"; // щит UAC: понадобятся права администратора
-                    text: root.svc == 2 ? "Установить" : "Обновить";
+                if root.svc == 2 || root.svc == 3 || root.svc == 7: Button {
+                    shield: true;
+                    text: root.svc == 2 ? "Установить" : root.svc == 7 ? "Запустить" : "Обновить";
                     clicked => { root.install(); }
                 }
             }

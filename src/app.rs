@@ -36,6 +36,8 @@ pub fn clean_now(areas: Areas) -> Cleaned {
                 Ok(r) => failed.push(format!("служба: {r:?}")),
                 Err(e) => failed.push(format!("служба: {e:?}")),
             },
+            // службы нет (или она нам не доверяет), а права есть — чистим всё сами
+            _ if rustyram::winsys::is_elevated() => failed = clean::system(areas).failed.into_iter().map(String::from).collect(),
             Ok(_) => note = Some("Системную очистку делает служба сама; вручную — только администратор"),
             Err(SvcErr::Outdated { .. }) => note = Some("Служба устарела — переустановите её"),
             Err(SvcErr::Newer { .. }) => note = Some("Служба новее программы — обновите программу"),
@@ -50,19 +52,65 @@ pub fn clean_now(areas: Areas) -> Cleaned {
 /// 6 — новее программы; служба считает нас админом). 5 — «устанавливаю» — ставит сам экран.
 /// Блокирует до 2 с: звать из фонового потока.
 pub fn service_state() -> (i32, bool) {
-    state_of(Conn::open(TIMEOUT).map(|c| (c.version().to_string(), c.is_admin())), env!("CARGO_PKG_VERSION"))
+    let r = Conn::open(TIMEOUT).map(|c| (c.version().to_string(), c.is_admin()));
+    let installed = r == Err(SvcErr::NotInstalled) && rustyram::service::install::is_installed();
+    state_of(r, env!("CARGO_PKG_VERSION"), installed)
 }
 
 /// Служба старше программы (или со старым протоколом) — 3: её пора обновить вместе с программой.
-fn state_of(r: Result<(String, bool), SvcErr>, ours: &str) -> (i32, bool) {
+/// Канала нет, но служба зарегистрирована (`installed`) — 7: остановлена или упала.
+fn state_of(r: Result<(String, bool), SvcErr>, ours: &str, installed: bool) -> (i32, bool) {
     match r {
         Ok((v, admin)) if rustyram::update::is_newer(ours, &v) => (3, admin),
         Ok((_, admin)) => (1, admin),
+        Err(SvcErr::NotInstalled) if installed => (7, false),
         Err(SvcErr::NotInstalled) => (2, false),
         Err(SvcErr::Outdated { .. }) => (3, false),
         Err(SvcErr::Newer { .. }) => (6, false),
         Err(_) => (4, false),
     }
+}
+
+/// Метка «после перезапуска открыть настройки» — задаче планировщика аргументов не передать.
+fn reopen_marker() -> std::path::PathBuf { Settings::path().with_file_name("reopen-settings") }
+
+/// Перезапуститься с правами администратора: через задачу без UAC, если она есть, иначе — окно UAC.
+pub fn restart_elevated() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let _ = std::fs::write(reopen_marker(), "");
+    let task = app_settings().admin_start;
+    std::thread::spawn(move || {
+        let ok = (task && rustyram::admintask::run()) || rustyram::winsys::start_elevated(&exe, "--after");
+        let _ = slint::invoke_from_event_loop(move || {
+            if ok { tray::exit_now() }
+            let _ = std::fs::remove_file(reopen_marker());
+        });
+    });
+}
+
+fn app_settings() -> Settings { APP.with(|a| a.borrow().as_ref().map(|a| a.borrow().settings.clone())).unwrap_or_default() }
+
+/// Создать или удалить задачу «без UAC» (`--admin-task on|off`, уже с правами).
+pub fn set_admin_task(on: bool) -> Result<(), String> {
+    let r = if on { std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| rustyram::admintask::create(&exe)) } else { rustyram::admintask::delete() };
+    if let Err(e) = &r { applog::log(&format!("задача «без UAC»: {e}")); }
+    r
+}
+
+/// Переключатель «без UAC» из настроек: с правами — сразу, без них — через UAC. Итог — в настройки.
+pub fn toggle_admin_start(app: &Shared, on: bool) {
+    if rustyram::winsys::is_elevated() { return admin_start_done(app, on, set_admin_task(on).is_ok()); }
+    std::thread::spawn(move || {
+        let arg = if on { "--admin-task on" } else { "--admin-task off" };
+        let ok = std::env::current_exe().ok().and_then(|exe| rustyram::winsys::run_elevated(&exe, arg)) == Some(0);
+        let _ = slint::invoke_from_event_loop(move || APP.with(|s| if let Some(app) = s.borrow().as_ref() { admin_start_done(app, on, ok) }));
+    });
+}
+
+fn admin_start_done(app: &Shared, on: bool, ok: bool) {
+    if ok { app.borrow_mut().settings.admin_start = on; }
+    // не вышло — переключатель вернётся как был
+    settings_ui::save_and_fill(app);
 }
 
 /// Спросить самим (через UAC) обновить службу: она устарела, и от этой версии ещё не отказывались.
@@ -74,11 +122,12 @@ mod tests {
 
     #[test]
     fn older_service_needs_update() {
-        assert_eq!(state_of(Ok(("0.1.2".into(), true)), "0.1.2"), (1, true));
-        assert_eq!(state_of(Ok(("0.1.1".into(), true)), "0.1.2"), (3, true), "служба старше программы");
-        assert_eq!(state_of(Ok(("0.1.3".into(), false)), "0.1.2"), (1, false), "служба новее, но протокол тот же — работает");
-        assert_eq!(state_of(Err(SvcErr::NotInstalled), "0.1.2"), (2, false));
-        assert_eq!(state_of(Err(SvcErr::Outdated { service: "0.0.1".into() }), "0.1.2"), (3, false));
+        assert_eq!(state_of(Ok(("0.1.2".into(), true)), "0.1.2", true), (1, true));
+        assert_eq!(state_of(Ok(("0.1.1".into(), true)), "0.1.2", true), (3, true), "служба старше программы");
+        assert_eq!(state_of(Ok(("0.1.3".into(), false)), "0.1.2", true), (1, false), "служба новее, но протокол тот же — работает");
+        assert_eq!(state_of(Err(SvcErr::NotInstalled), "0.1.2", false), (2, false));
+        assert_eq!(state_of(Err(SvcErr::NotInstalled), "0.1.2", true), (7, false), "канала нет, а служба есть — остановлена или упала");
+        assert_eq!(state_of(Err(SvcErr::Outdated { service: "0.0.1".into() }), "0.1.2", true), (3, false));
     }
 
     #[test]
@@ -163,8 +212,13 @@ pub fn apply_hotkey(app: &Shared) -> String {
 
 pub type Shared = Rc<RefCell<App>>;
 
-pub fn run(open_settings: bool) {
+pub fn run(open_settings: bool, after: bool) {
+    let elevated = rustyram::winsys::is_elevated();
+    // «без UAC»: обычный запуск просит планировщик запустить нас с правами и выходит (если тот не смог — работаем как есть)
+    if !after && !elevated && !tray::running() && Settings::load().admin_start && rustyram::admintask::run() { return; }
+    if after { tray::wait_previous(); }
     if !tray::single() { return; }
+    let open_settings = open_settings || (after && std::fs::remove_file(reopen_marker()).is_ok());
     // окна маленькие и живут недолго: рисуем видеокартой, нет OpenGL — программно
     let sel = || slint::BackendSelector::new().with_winit_window_attributes_hook(popup::window_attributes);
     if sel().renderer_name("femtovg".into()).select().is_err() { let _ = sel().renderer_name("software".into()).select(); }

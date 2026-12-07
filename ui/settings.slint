@@ -6,7 +6,7 @@ import { Label, Caption, Card, Toggle, Check, Button, Segmented, Link, Bar, Comb
 // tier: 0 — безопасно, 1 — заметно, 2 — будут тормоза; locked — без службы или прав не почистить
 export struct AreaRow { title: string, text: string, checked: bool, locked: bool, hint: string, tier: int }
 // ws — сколько в ОЗУ сейчас, mb — сколько выделено; badge — итог «Поджать» на несколько секунд
-export struct ProcItem { pid: int, name: string, mb: string, ws: string, leak: bool, badge: string, badge-ok: bool }
+export struct ProcItem { pid: int, name: string, mb: string, ws: string, swap: string, leak: bool, badge: string, badge-ok: bool }
 // выпадающий список: подписи и выбранный номер
 export struct Pick { options: [string], index: int }
 
@@ -20,6 +20,8 @@ export global Cfg {
     in property <float> commit;
     in property <string> commit-text;
     in property <string> cache-text;
+    in property <float> swap;
+    in property <string> swap-text;
     in property <string> freed-text;
     // итог последней очистки: «2,4 ГБ», «5 мин назад»
     in property <string> last-freed;
@@ -54,6 +56,12 @@ export global Cfg {
     // Служба: 0 — проверяю, 1 — работает, 2 — не установлена, 3 — устарела, 4 — не отвечает, 5 — устанавливаю
     in property <int> svc;
     in property <bool> admin;
+    // программа запущена с правами администратора; пользователь — администратор; «без UAC» включено
+    in property <bool> elevated;
+    in property <bool> admin-member;
+    in property <bool> admin-start;
+    callback restart-admin();
+    callback set-admin-start(bool);
     in property <bool> svc-cfg-loaded;
     in property <[Pick]> svc-picks;
     callback svc-pick(int, int);
@@ -63,6 +71,7 @@ export global Cfg {
     callback svc-changed();
     callback install();
     callback uninstall();
+    callback start-service();
     callback open-log();
 
     // О программе
@@ -102,6 +111,8 @@ component Row inherits Rectangle {
     in property <string> title;
     in property <string> hint;
     in property <length> indent;
+    in property <bool> dotted; // огонёк перед заголовком
+    in property <color> dot;
     // Slint не растит строку под перенесённый текст внутри карточки: меряем сами по настоящей ширине колонки
     min-height: max(56px, tl.preferred-height + (root.hint != "" ? m.preferred-height + 2px : 0px) + 20px);
     m := Caption { text: root.hint; visible: false; x: 0; y: 0; width: tc.width; }
@@ -115,7 +126,17 @@ component Row inherits Rectangle {
             alignment: center;
             horizontal-stretch: 1;
             spacing: 2px;
-            tl := Label { text: root.title; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 8px;
+                if root.dotted: Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: root.dot;
+                }
+                tl := Label { text: root.title; wrap: word-wrap; }
+            }
             if root.hint != "": Caption { text: root.hint; }
         }
         VerticalLayout { alignment: center; @children }
@@ -195,6 +216,15 @@ component Meter inherits VerticalLayout {
 
 component OverviewPage inherits VerticalLayout {
     spacing: 8px;
+    // часть функций закрыта: служба нам не помогает, а своих прав нет
+    if !Cfg.elevated && !(Cfg.svc == 1 && Cfg.admin): Card {
+        Row {
+            title: "Работаю без прав администратора";
+            hint: Cfg.svc == 1 ? "Служба делает только свою автоочистку. Чтобы чистить всё вручную, перезапустите программу с правами администратора."
+                : "Чищу только ваши программы. С правами администратора программа сама очистит и системную память — списки ожидания, кэш файлов.";
+            Button { shield: true; text: "Перезапустить от имени администратора"; clicked => { Cfg.restart-admin(); } }
+        }
+    }
     Card {
         VerticalLayout {
             Meter { title: "Физическая память"; value: Cfg.ram-text; share: Cfg.ram; }
@@ -204,6 +234,13 @@ component OverviewPage inherits VerticalLayout {
                 value: Cfg.commit-text;
                 share: Cfg.commit;
                 hint: "Сколько памяти программы попросили у Windows, и сколько она может дать вместе с файлом подкачки.";
+            }
+            Sep {}
+            Meter {
+                title: "Файл подкачки";
+                value: Cfg.swap-text;
+                share: Cfg.swap;
+                hint: "Что Windows вынесла из ОЗУ на диск. Немного — нормально; растёт постоянно — памяти не хватает.";
             }
             Sep {}
             Row { title: "Системный кэш"; hint: "Файлы, которые Windows держит в памяти на случай, если они снова понадобятся."; Label { text: Cfg.cache-text; font-weight: 600; } }
@@ -228,7 +265,7 @@ component OverviewPage inherits VerticalLayout {
 
 component ProcessesPage inherits VerticalLayout {
     spacing: 8px;
-    Caption { text: "Ваши программы, у которых больше всего памяти. «Поджать» убирает из ОЗУ то, чем программа сейчас не пользуется: она продолжит работать, а нужное подтянет обратно. Если число «в ОЗУ» снова быстро растёт — поджимать её бесполезно."; }
+    Caption { text: "Ваши программы, у которых больше всего памяти. «Всего» — сколько программа заняла, из этого часть в ОЗУ, остальное в подкачке на диске (или ещё не тронуто — Windows их не различает). «Поджать» убирает из ОЗУ то, чем программа сейчас не пользуется: она продолжит работать, а нужное подтянет обратно. Если число «в ОЗУ» снова быстро растёт — поджимать её бесполезно."; }
     Card {
         VerticalLayout {
             padding-top: 4px;
@@ -239,8 +276,9 @@ component ProcessesPage inherits VerticalLayout {
                 padding-right: 16px;
                 spacing: 12px;
                 Caption { text: "Программа"; horizontal-stretch: 1; vertical-alignment: center; }
-                Caption { text: "В ОЗУ"; width: 90px; horizontal-alignment: right; vertical-alignment: center; }
-                Caption { text: "Выделено"; width: 90px; horizontal-alignment: right; vertical-alignment: center; }
+                Caption { text: "Всего"; width: 80px; horizontal-alignment: right; vertical-alignment: center; }
+                Caption { text: "В ОЗУ"; width: 80px; horizontal-alignment: right; vertical-alignment: center; }
+                Caption { text: "В подкачке"; width: 80px; horizontal-alignment: right; vertical-alignment: center; }
                 Rectangle { width: 64px; }
             }
             for p[i] in Cfg.procs: VerticalLayout {
@@ -268,8 +306,9 @@ component ProcessesPage inherits VerticalLayout {
                         font-weight: 600;
                         vertical-alignment: center;
                     }
-                    Label { text: p.ws; width: 90px; horizontal-alignment: right; vertical-alignment: center; }
-                    Caption { text: p.mb; width: 90px; horizontal-alignment: right; vertical-alignment: center; }
+                    Label { text: p.mb; width: 80px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center; }
+                    Label { text: p.ws; width: 80px; horizontal-alignment: right; vertical-alignment: center; }
+                    Caption { text: p.swap; width: 80px; horizontal-alignment: right; vertical-alignment: center; }
                     Link { text: "Поджать"; width: 64px; horizontal-alignment: right; vertical-alignment: center; clicked => { Cfg.trim(p.pid); } }
                 }
             }
@@ -397,6 +436,12 @@ component AutoPage inherits VerticalLayout {
                 title: "Запускать при входе в Windows";
                 Toggle { on: Cfg.autostart; toggled(v) => { Cfg.autostart = v; Cfg.changed(); } }
             }
+            if Cfg.admin-member: Sep {}
+            if Cfg.admin-member: Row {
+                title: "Сразу с правами администратора, без окна UAC";
+                hint: "Как у многих утилит: один раз подтвердите в UAC, и дальше RustyRAM всегда стартует с полными правами — через задачу планировщика Windows.";
+                Toggle { on: Cfg.admin-start; controlled: true; toggled(v) => { Cfg.set-admin-start(v); } }
+            }
         }
     }
     if Cfg.svc == 1: Section { text: "Служба — для всего компьютера"; }
@@ -446,19 +491,29 @@ component ServicePage inherits VerticalLayout {
     Card {
         VerticalLayout {
             Row {
+                dotted: true;
+                dot: Theme.svc-color(Cfg.svc);
                 title: Cfg.svc == 1 ? "Служба работает" : Cfg.svc == 2 ? "Служба не установлена" : Cfg.svc == 3 ? "Служба устарела"
-                    : Cfg.svc == 4 ? "Служба не отвечает" : Cfg.svc == 5 ? "Подождите…" : Cfg.svc == 6 ? "Служба новее программы" : "Проверяю службу…";
+                    : Cfg.svc == 4 ? "Служба не отвечает" : Cfg.svc == 5 ? "Подождите…" : Cfg.svc == 6 ? "Служба новее программы"
+                    : Cfg.svc == 7 ? "Служба остановлена" : "Проверяю службу…";
                 hint: Cfg.svc == 3 ? "Служба старше программы — обновите её вместе с программой. Понадобятся права администратора."
+                    : Cfg.svc == 7 ? "Она установлена, но не запущена: её остановили или она упала. Понадобятся права администратора."
                     : Cfg.svc == 6 ? "Служба обновилась сама, а программа — нет. Обновите программу в разделе «О программе»." : Cfg.svc == 4 ? "Она установлена, но не ответила за 2 секунды. Попробуйте переустановить." : "";
                 HorizontalLayout {
                     spacing: 8px;
+                    if Cfg.svc == 7: Button {
+                        shield: true;
+                        primary: true;
+                        text: "Запустить службу";
+                        clicked => { Cfg.start-service(); }
+                    }
                     if Cfg.svc == 2 || Cfg.svc == 3 || Cfg.svc == 4: Button {
-                        glyph: "\u{EA18}";
+                        shield: true;
                         primary: Cfg.svc == 2;
                         text: Cfg.svc == 2 ? "Установить службу" : Cfg.svc == 3 ? "Обновить службу" : "Переустановить";
                         clicked => { Cfg.install(); }
                     }
-                    if Cfg.svc == 1 || Cfg.svc == 3 || Cfg.svc == 4: Button { glyph: "\u{EA18}"; text: "Удалить службу"; clicked => { Cfg.uninstall(); } }
+                    if Cfg.svc == 1 || Cfg.svc == 3 || Cfg.svc == 4 || Cfg.svc == 7: Button { shield: true; text: "Удалить службу"; clicked => { Cfg.uninstall(); } }
                 }
             }
             Sep {}
@@ -502,10 +557,9 @@ component AboutPage inherits VerticalLayout {
 export component SettingsWindow inherits Window {
     title: "RustyRAM — настройки";
     icon: @image-url("assets/icon.ico");
-    preferred-width: 880px;
-    preferred-height: 640px;
-    min-width: 720px;
-    min-height: 480px;
+    // фиксированный размер: растягивать незачем, а полосы и колонки рассчитаны на эту ширину
+    width: 880px;
+    height: 640px;
     // Mica видна сквозь прозрачный фон; без неё — своя подложка
     in property <bool> mica;
     background: mica ? transparent : Theme.backdrop;

@@ -32,6 +32,13 @@ export global Theme {
     out property <color> orange: dark ? #fc9d5a : #b85000; // warnings only; dark enough for text in light
     out property <color> green: dark ? #6ccb5f : #0f7b0f;
     out property <color> red: dark ? #ff99a4 : #c42b1c;
+    out property <color> yellow: dark ? #fce100 : #d1a500;
+    // щит UAC из Windows (ставит Rust); пусто — рисуем знак шрифтом
+    in property <image> shield;
+    // огонёк службы: зелёный — работает, жёлтый — не установлена, красный — остановлена или не отвечает
+    public pure function svc-color(s: int) -> color {
+        s == 1 ? green : s == 2 ? yellow : s == 4 || s == 7 ? (dark ? #ff4d4f : #d13438) : s == 0 || s == 5 ? tertiary : orange
+    }
     out property <color> skeleton: dark ? #ffffff17 : #00000012; // loading placeholders
     out property <float> frost: dark ? 0.04 : 0.025; // opacity of the frost-noise tile over the backdrop
     out property <color> thumb: dark ? #454549 : #ffffff;

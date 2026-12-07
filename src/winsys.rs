@@ -77,19 +77,113 @@ pub fn system_dark() -> bool {
 pub fn run_elevated(exe: &std::path::Path, args: &str) -> Option<u32> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
+    let h = runas(exe, args)?;
+    // SAFETY: хэндл процесса наш, закрываем сами
+    unsafe {
+        WaitForSingleObject(h, INFINITE);
+        let mut code = 1u32;
+        GetExitCodeProcess(h, &mut code);
+        CloseHandle(h);
+        Some(code)
+    }
+}
+
+/// Запустить с правами администратора и не ждать; false — в UAC отказались.
+pub fn start_elevated(exe: &std::path::Path, args: &str) -> bool {
+    // SAFETY: хэндл процесса наш
+    runas(exe, args).map(|h| unsafe { windows_sys::Win32::Foundation::CloseHandle(h) }).is_some()
+}
+
+/// ShellExecuteEx «runas» (окно UAC); хэндл процесса — закрыть вызывающему.
+fn runas(exe: &std::path::Path, args: &str) -> Option<windows_sys::Win32::Foundation::HANDLE> {
     use windows_sys::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
     let (verb, file, params) = (wide("runas"), wide(&exe.to_string_lossy()), wide(args));
-    // SAFETY: строки живут до конца функции; хэндл процесса закрываем сами
+    // SAFETY: строки живут до конца функции
     unsafe {
         let mut si: SHELLEXECUTEINFOW = std::mem::zeroed();
         si.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
         si.fMask = SEE_MASK_NOCLOSEPROCESS;
-        (si.lpVerb, si.lpFile, si.lpParameters, si.nShow) = (verb.as_ptr(), file.as_ptr(), params.as_ptr(), 0);
-        if ShellExecuteExW(&mut si) == 0 || si.hProcess.is_null() { return None; }
-        WaitForSingleObject(si.hProcess, INFINITE);
-        let mut code = 1u32;
-        GetExitCodeProcess(si.hProcess, &mut code);
-        CloseHandle(si.hProcess);
-        Some(code)
+        (si.lpVerb, si.lpFile, si.lpParameters, si.nShow) = (verb.as_ptr(), file.as_ptr(), params.as_ptr(), 1);
+        (ShellExecuteExW(&mut si) != 0 && !si.hProcess.is_null()).then_some(si.hProcess)
+    }
+}
+
+/// Токен своего процесса — для проверок прав.
+fn with_own_token<T>(f: impl FnOnce(windows_sys::Win32::Foundation::HANDLE) -> T) -> Option<T> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Security::TOKEN_QUERY;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    // SAFETY: свой токен, закрываем сами
+    unsafe {
+        let mut tok = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok) == 0 { return None; }
+        let r = f(tok);
+        CloseHandle(tok);
+        Some(r)
+    }
+}
+
+/// Программа запущена с правами администратора (UAC их включил).
+pub fn is_elevated() -> bool {
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TokenElevation};
+    with_own_token(|tok| {
+        let mut e = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut n = 0;
+        // SAFETY: выходная структура своего размера
+        unsafe { GetTokenInformation(tok, TokenElevation, (&mut e as *mut TOKEN_ELEVATION).cast(), size_of::<TOKEN_ELEVATION>() as u32, &mut n) != 0 && e.TokenIsElevated != 0 }
+    }).unwrap_or(false)
+}
+
+/// Пользователь — администратор этого компьютера (может получить права через UAC без чужого пароля).
+pub fn in_admin_group() -> bool {
+    // SAFETY: токен открыт with_own_token с TOKEN_QUERY
+    with_own_token(|t| unsafe { crate::service::server::token_is_admin(t) }).unwrap_or(false)
+}
+
+/// Щит UAC из самой Windows (тот, что на кнопках «нужны права администратора»): (сторона, RGBA).
+pub fn shield_rgba() -> Option<(u32, Vec<u8>)> {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    use windows_sys::Win32::UI::Shell::{SHGSI_ICON, SHGetStockIconInfo, SHSTOCKICONINFO, SIID_SHIELD};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
+    // SAFETY: структуры с размерами; значок, битмапы и DC освобождаем сами
+    unsafe {
+        let mut si: SHSTOCKICONINFO = std::mem::zeroed();
+        si.cbSize = size_of::<SHSTOCKICONINFO>() as u32;
+        // большой (32 px): Slint уменьшит сам, на 150 % и 200 % останется чётким
+        if SHGetStockIconInfo(SIID_SHIELD, SHGSI_ICON, &mut si) != 0 || si.hIcon.is_null() { return None; }
+        let mut ii: ICONINFO = std::mem::zeroed();
+        let got = GetIconInfo(si.hIcon, &mut ii) != 0;
+        DestroyIcon(si.hIcon);
+        if !got { return None; }
+        let mut bm: BITMAP = std::mem::zeroed();
+        GetObjectW(ii.hbmColor, size_of::<BITMAP>() as i32, (&mut bm as *mut BITMAP).cast());
+        let side = bm.bmWidth.max(0) as u32;
+        let mut px = vec![0u8; (side * side * 4) as usize];
+        let mut bi: BITMAPINFO = std::mem::zeroed();
+        bi.bmiHeader = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: side as i32, biHeight: -(side as i32), // сверху вниз
+            biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..std::mem::zeroed()
+        };
+        let dc = GetDC(null_mut());
+        let rows = GetDIBits(dc, ii.hbmColor, 0, side, px.as_mut_ptr().cast(), &mut bi, DIB_RGB_COLORS);
+        ReleaseDC(null_mut(), dc);
+        DeleteObject(ii.hbmColor);
+        DeleteObject(ii.hbmMask);
+        if side == 0 || rows as u32 != side { return None; }
+        px.chunks_mut(4).for_each(|p| p.swap(0, 2)); // BGRA → RGBA
+        Some((side, px))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shield_icon_loads() {
+        let (side, px) = shield_rgba().expect("у Windows есть щит UAC");
+        assert!(side >= 16 && px.len() == (side * side * 4) as usize);
+        assert!(px.chunks(4).any(|p| p[3] > 0), "значок не пустой");
+        assert!(px.chunks(4).any(|p| p[3] == 0), "у значка прозрачный фон");
     }
 }

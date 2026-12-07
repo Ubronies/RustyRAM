@@ -30,11 +30,11 @@ impl Areas {
     pub fn has_slow(&self) -> bool { self.standby || self.modified }
     /// Автоочистка «тормозные» области не трогает никогда — их чистят только вручную (как «*» у Mem Reduct).
     pub fn for_auto(self) -> Areas { Areas { standby: false, modified: false, ..self } }
-    /// Пресеты 0.1.x включали «тормозные» области — переводим на новые.
+    /// Пресеты 0.1.x включали «тормозные» области — переводим на быструю (глубокая — только осознанно).
     fn migrated(self) -> Areas {
         let old_quick = Areas { own_ws: true, all_ws: true, modified: true, standby_low: true, ..Default::default() };
         let old_deep = Areas { standby: true, modified: true, ..Areas::deep() };
-        if self == old_quick { Areas::quick() } else if self == old_deep { Areas::deep() } else { self }
+        if self == old_quick || self == old_deep { Areas::quick() } else { self }
     }
     pub fn preset(&self) -> Preset {
         if *self == Areas::quick() { Preset::Quick } else if *self == Areas::deep() { Preset::Deep } else { Preset::Custom }
@@ -75,13 +75,15 @@ pub struct Settings {
     pub freed_total_mb: u64,
     /// от обновления службы до этой версии программы отказались (UAC «Нет») — больше не спрашиваем сами
     pub svc_update_declined: String,
+    /// запускаться с правами администратора без UAC (через задачу планировщика)
+    pub admin_start: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
             areas: Areas::quick(), auto: Auto::default(), warn_pct: 80, danger_pct: 90, hotkey: "Ctrl+F1".into(),
-            notify: true, autostart: true, pause_in_fullscreen: true, freed_total_mb: 0, svc_update_declined: String::new(),
+            notify: true, autostart: true, pause_in_fullscreen: true, freed_total_mb: 0, svc_update_declined: String::new(), admin_start: false,
         }
     }
 }
@@ -137,8 +139,7 @@ impl ServiceConfig {
     pub fn load_from(p: &Path) -> ServiceConfig { 
         let mut c = load::<ServiceConfig>(p);
         c.auto = c.auto.clamped();
-        // любой пресет 0.1.x у службы — на быструю: глубокая для всего компьютера должна быть осознанным выбором
-        if c.areas.migrated() != c.areas { c.areas = Areas::quick(); }
+        c.areas = c.areas.migrated();
         c
     }
     pub fn save_to(&self, p: &Path) -> io::Result<()> { save(self, p) }
@@ -172,6 +173,7 @@ mod tests {
         assert_eq!(s.hotkey, "Ctrl+F1");
         assert!(s.notify && s.pause_in_fullscreen && s.autostart);
         assert_eq!(s.svc_update_declined, "");
+        assert!(!s.admin_start, "без UAC — только если включили сами");
         assert_eq!(ServiceConfig::default(), ServiceConfig { areas: Areas::quick(), auto: s.auto }, "служба по умолчанию — быстрая");
     }
 
@@ -202,7 +204,7 @@ mod tests {
         write(&p, r#"{"areas":{"own_ws":true,"all_ws":true,"modified":true,"standby_low":true}}"#).unwrap();
         assert_eq!(Settings::load_from(&p).areas, Areas::quick());
         write(&p, r#"{"areas":{"own_ws":true,"all_ws":true,"file_cache":true,"modified":true,"standby":true,"standby_low":true,"registry":true,"combine":true}}"#).unwrap();
-        assert_eq!(Settings::load_from(&p).areas, Areas::deep());
+        assert_eq!(Settings::load_from(&p).areas, Areas::quick(), "старая глубокая — на быструю, как у службы");
         assert_eq!(ServiceConfig::load_from(&p).areas, Areas::quick(), "служба со старым пресетом — на быструю");
         write(&p, r#"{"areas":{"own_ws":true,"standby":true}}"#).unwrap();
         assert_eq!(Settings::load_from(&p).areas, Areas { own_ws: true, standby: true, ..Default::default() });
