@@ -181,6 +181,18 @@ mod tests {
         assert!(matches!(c.call(Request::Status).unwrap(), Response::Status { .. }));
     }
 
+    /// С установленной службой, из админской консоли: глубокая очистка идёт дольше 2 с — ответ дождёмся.
+    #[test]
+    #[ignore]
+    fn live_service_deep_clean() {
+        let mut c = Conn::open(TIMEOUT).expect("служба установлена и запущена");
+        assert!(c.is_admin(), "запускать под администратором");
+        let t = Instant::now();
+        let r = c.clean(crate::settings::Areas::deep());
+        println!("глубокая очистка службой: {:?}, {r:?}", t.elapsed());
+        assert!(matches!(r, Ok(Response::Cleaned { .. })), "{r:?}");
+    }
+
     #[test]
     fn hello_gives_admin_flag() {
         let n = name();
