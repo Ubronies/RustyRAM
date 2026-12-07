@@ -50,12 +50,44 @@ pub fn clean_now(areas: Areas) -> Cleaned {
 /// 6 — новее программы; служба считает нас админом). 5 — «устанавливаю» — ставит сам экран.
 /// Блокирует до 2 с: звать из фонового потока.
 pub fn service_state() -> (i32, bool) {
-    match Conn::open(TIMEOUT) {
-        Ok(c) => (1, c.is_admin()),
+    state_of(Conn::open(TIMEOUT).map(|c| (c.version().to_string(), c.is_admin())), env!("CARGO_PKG_VERSION"))
+}
+
+/// Служба старше программы (или со старым протоколом) — 3: её пора обновить вместе с программой.
+fn state_of(r: Result<(String, bool), SvcErr>, ours: &str) -> (i32, bool) {
+    match r {
+        Ok((v, admin)) if rustyram::update::is_newer(ours, &v) => (3, admin),
+        Ok((_, admin)) => (1, admin),
         Err(SvcErr::NotInstalled) => (2, false),
         Err(SvcErr::Outdated { .. }) => (3, false),
         Err(SvcErr::Newer { .. }) => (6, false),
         Err(_) => (4, false),
+    }
+}
+
+/// Спросить самим (через UAC) обновить службу: она устарела, и от этой версии ещё не отказывались.
+fn offer_update(state: i32, declined: &str, ours: &str) -> bool { state == 3 && declined != ours }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn older_service_needs_update() {
+        assert_eq!(state_of(Ok(("0.1.2".into(), true)), "0.1.2"), (1, true));
+        assert_eq!(state_of(Ok(("0.1.1".into(), true)), "0.1.2"), (3, true), "служба старше программы");
+        assert_eq!(state_of(Ok(("0.1.3".into(), false)), "0.1.2"), (1, false), "служба новее, но протокол тот же — работает");
+        assert_eq!(state_of(Err(SvcErr::NotInstalled), "0.1.2"), (2, false));
+        assert_eq!(state_of(Err(SvcErr::Outdated { service: "0.0.1".into() }), "0.1.2"), (3, false));
+    }
+
+    #[test]
+    fn offer_once_per_version() {
+        assert!(offer_update(3, "", "0.1.3"));
+        assert!(!offer_update(3, "0.1.3", "0.1.3"), "отказался от этой версии — не спрашиваем");
+        assert!(offer_update(3, "0.1.3", "0.1.4"), "новая версия — спросим снова");
+        assert!(!offer_update(1, "", "0.1.3"));
+        assert!(!offer_update(2, "", "0.1.3"), "не установлена — не навязываем");
     }
 }
 
@@ -199,11 +231,37 @@ fn auto_tick(a: &mut App, load_pct: u8) -> bool {
     }
 }
 
-/// Служба отвечает? В фоне, итог — в `App.svc_up`.
+/// Служба отвечает? В фоне, итог — в `App.svc_up`. Устарела — один раз за запуск предложить обновить.
 fn probe_service() {
     std::thread::spawn(|| {
-        let up = service_state().0 == 1;
-        let _ = slint::invoke_from_event_loop(move || APP.with(|a| if let Some(a) = a.borrow().as_ref() { a.borrow_mut().svc_up = up; }));
+        let (state, _) = service_state();
+        // устаревшая или новая служба всё равно работает и чистит сама — второй автоочистки не нужно
+        let up = matches!(state, 1 | 3 | 6);
+        let _ = slint::invoke_from_event_loop(move || APP.with(|a| if let Some(a) = a.borrow().as_ref() {
+            a.borrow_mut().svc_up = up;
+            let ask = offer_update(state, &a.borrow().settings.svc_update_declined, env!("CARGO_PKG_VERSION"));
+            if ask && !OFFERED.with(|o| o.replace(true)) { update_service(); }
+        }));
+    });
+}
+
+/// Обновить службу до этой версии программы: себя же с `--install-service` через UAC. «Нет» — запомнить и больше не спрашивать.
+pub fn update_service() {
+    applog::log("служба старше программы — предлагаю обновить");
+    std::thread::spawn(|| {
+        let r = std::env::current_exe().ok().and_then(|exe| rustyram::winsys::run_elevated(&exe, "--install-service"));
+        let _ = slint::invoke_from_event_loop(move || {
+            match r {
+                Some(0) => tray::toast("Служба обновлена", &format!("Теперь она той же версии, что и программа ({})", env!("CARGO_PKG_VERSION"))),
+                None => APP.with(|a| if let Some(a) = a.borrow().as_ref() {
+                    let mut a = a.borrow_mut();
+                    a.settings.svc_update_declined = env!("CARGO_PKG_VERSION").into();
+                    let _ = a.settings.save();
+                }),
+                Some(_) => tray::toast("Службу обновить не удалось", "Подробности — в журнале службы"),
+            }
+            probe_service();
+        });
     });
 }
 
@@ -284,6 +342,8 @@ fn start_clean_with(app: &Shared, auto: bool) {
 thread_local! {
     /// Состояние программы для колбэков из фоновых потоков (живёт в потоке UI).
     pub static APP: RefCell<Option<Shared>> = const { RefCell::new(None) };
+    /// за этот запуск уже предлагали обновить службу
+    static OFFERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn finish_clean(app: &Shared, r: Cleaned) {

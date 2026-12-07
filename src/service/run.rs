@@ -11,9 +11,6 @@ static STOP: AtomicBool = AtomicBool::new(false);
 static STATUS: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
 
 const TICK: Duration = Duration::from_secs(15);
-const UPDATE_EVERY_S: u64 = 24 * 60 * 60;
-/// первая проверка обновлений — не сразу после загрузки системы
-const UPDATE_FIRST_S: u64 = 5 * 60;
 
 fn log(msg: &str) { crate::applog::log_to(&super::install::log_path(), msg) }
 
@@ -73,17 +70,12 @@ fn work() {
     log(&format!("служба {} запущена", env!("CARGO_PKG_VERSION")));
     let stop = Arc::new(AtomicBool::new(false));
     let listener = { let (s, f) = (state.clone(), stop.clone()); std::thread::spawn(move || listen(s, f)) };
-    let mut next_update = now_s() + UPDATE_FIRST_S;
     while !STOP.load(Ordering::Relaxed) {
         let now = now_s();
         let load = crate::mem::status().load_pct;
         let due = { let mut st = state.lock().unwrap(); st.sched.due(now, load).map(|why| (why, st.cfg.areas.for_auto())) };
         if let Some((why, areas)) = due {
             clean_shared(&state, areas, now, match why { crate::auto::Why::Threshold => "порог", crate::auto::Why::Timer => "таймер" });
-        }
-        if now >= next_update {
-            next_update = now + UPDATE_EVERY_S;
-            super::selfupdate::check_and_apply(log);
         }
         for _ in 0..TICK.as_secs() { if STOP.load(Ordering::Relaxed) { break; } std::thread::sleep(Duration::from_secs(1)); }
     }

@@ -11,7 +11,7 @@ pub const CLEAN_TIMEOUT: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone, PartialEq)]
 pub enum SvcErr { NotInstalled, Outdated { service: String }, Newer { service: String }, Timeout, Io(String) }
 
-pub struct Conn { h: HANDLE, admin: bool, timeout: Duration }
+pub struct Conn { h: HANDLE, admin: bool, version: String, timeout: Duration }
 
 // SAFETY: хэндл канала можно использовать из любого потока, но не из двух сразу (&mut self)
 unsafe impl Send for Conn {}
@@ -38,9 +38,9 @@ impl Conn {
             if h == INVALID_HANDLE_VALUE { return Err(gone(GetLastError())); }
             h
         };
-        let mut c = Conn { h, admin: false, timeout };
+        let mut c = Conn { h, admin: false, version: String::new(), timeout };
         match c.call_until(Request::Hello { proto: ipc::PROTO, version: env!("CARGO_PKG_VERSION").into() }, deadline)? {
-            Response::Hello { proto, is_admin, .. } if ipc::proto_ok(proto) => { c.admin = is_admin; Ok(c) }
+            Response::Hello { proto, is_admin, version } if ipc::proto_ok(proto) => { c.admin = is_admin; c.version = version; Ok(c) }
             Response::Hello { proto, version, .. } if proto > ipc::PROTO => Err(SvcErr::Newer { service: version }),
             Response::Hello { version, .. } => Err(SvcErr::Outdated { service: version }),
             r => Err(SvcErr::Io(format!("служба ответила не по протоколу: {r:?}"))),
@@ -62,6 +62,8 @@ impl Conn {
     }
     /// Служба считает нас администратором.
     pub fn is_admin(&self) -> bool { self.admin }
+    /// Версия службы из Hello.
+    pub fn version(&self) -> &str { &self.version }
 }
 
 impl Drop for Conn {

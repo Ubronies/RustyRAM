@@ -73,13 +73,15 @@ pub struct Settings {
     pub autostart: bool,
     pub pause_in_fullscreen: bool,
     pub freed_total_mb: u64,
+    /// от обновления службы до этой версии программы отказались (UAC «Нет») — больше не спрашиваем сами
+    pub svc_update_declined: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
             areas: Areas::quick(), auto: Auto::default(), warn_pct: 80, danger_pct: 90, hotkey: "Ctrl+F1".into(),
-            notify: true, autostart: true, pause_in_fullscreen: true, freed_total_mb: 0,
+            notify: true, autostart: true, pause_in_fullscreen: true, freed_total_mb: 0, svc_update_declined: String::new(),
         }
     }
 }
@@ -158,6 +160,7 @@ mod tests {
         assert_eq!((s.warn_pct, s.danger_pct), (80, 90));
         assert_eq!(s.hotkey, "Ctrl+F1");
         assert!(s.notify && s.pause_in_fullscreen && s.autostart);
+        assert_eq!(s.svc_update_declined, "");
         assert_eq!(ServiceConfig::default().auto, s.auto);
     }
 
