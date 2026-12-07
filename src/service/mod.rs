@@ -1,4 +1,9 @@
 //! Служба-помощник: работает от SYSTEM, чистит по порогу/таймеру и по просьбе администратора.
+pub mod install;
+pub mod run;
+pub mod selfupdate;
+pub mod server;
+
 use crate::ipc::Request;
 
 /// winnt.h (в windows-sys они в SystemServices, ради двух чисел фичу не тянем)

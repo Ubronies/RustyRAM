@@ -1,4 +1,5 @@
 //! RustyRAM: очистка памяти. Логика — здесь, окна и трей — в бинарнике.
+pub mod applog;
 pub mod auto;
 pub mod clean;
 pub mod ipc;

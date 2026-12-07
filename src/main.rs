@@ -19,9 +19,21 @@ fn mode(args: &[String]) -> Mode {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    use rustyram::service::{install, run};
+    // служебные режимы — без окон: их запускают и скрипты/GPO; итог — код возврата и журнал службы
+    let done = |what: &str, r: Result<(), String>| {
+        let log = |m: &str| rustyram::applog::log_to(&install::log_path(), m);
+        match r {
+            Ok(()) => { log(&format!("{what}: готово")); std::process::exit(0) }
+            Err(e) => { log(&format!("{what}: {e}")); std::process::exit(1) }
+        }
+    };
     match mode(&args) {
-        Mode::Tray => {}
-        m => todo!("{m:?}"),
+        Mode::Service => done("служба", run::run()),
+        Mode::InstallService => done("установка службы", install::install_service()),
+        Mode::UninstallService => done("удаление службы", install::uninstall_service()),
+        Mode::RestartService => done("перезапуск службы", install::restart_service()),
+        Mode::Tray | Mode::Settings | Mode::Uninstall => {}
     }
 }
 

@@ -103,6 +103,21 @@ mod tests {
         assert_eq!(Conn::open_at(&n, TIMEOUT).err(), Some(SvcErr::Outdated { service: "9.0.0".into() }));
     }
 
+    /// С установленной службой: `cargo test -- --ignored live_service`. Обычный пользователь получает отказ,
+    /// администратор (и с урезанным UAC-токеном) — очистку.
+    #[test]
+    #[ignore]
+    fn live_service_respects_rights() {
+        let mut c = Conn::open(TIMEOUT).expect("служба установлена и запущена");
+        let r = c.call(Request::Clean { areas: crate::settings::Areas::quick() }).unwrap();
+        if c.is_admin() {
+            assert!(matches!(r, Response::Cleaned { .. }), "{r:?}");
+        } else {
+            assert!(matches!(r, Response::Denied { .. }), "{r:?}");
+        }
+        assert!(matches!(c.call(Request::Status).unwrap(), Response::Status { .. }));
+    }
+
     #[test]
     fn hello_gives_admin_flag() {
         let n = name();
