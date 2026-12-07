@@ -1,0 +1,203 @@
+//! Значок в трее: процент занятой памяти цифрами; при нехватке памяти — на жёлтой или красной плашке.
+use crate::mem::Status;
+use windows_sys::Win32::UI::WindowsAndMessaging::HICON;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Level { Normal, Warn, Danger }
+
+pub fn level(pct: u8, warn: u8, danger: u8) -> Level {
+    if pct >= danger { Level::Danger } else if pct >= warn { Level::Warn } else { Level::Normal }
+}
+
+/// «Память: 63 % (10,1 из 16 ГБ)»
+pub fn tip(st: &Status) -> String {
+    let total = (st.total as f64 / GIB).round() as u64;
+    format!("Память: {} % ({} из {total} ГБ)", st.load_pct, gb(st.used()))
+}
+
+const GIB: f64 = (1u64 << 30) as f64;
+
+/// Число в ГБ по-русски: одна цифра после запятой, «,0» не пишем.
+pub fn gb(bytes: u64) -> String {
+    let tenths = (bytes as f64 / GIB * 10.0).round() as u64;
+    if tenths % 10 == 0 { format!("{}", tenths / 10) } else { format!("{},{}", tenths / 10, tenths % 10) }
+}
+
+/// Значок `size_px`×`size_px`. `light_taskbar` — светлая панель задач (цифры тёмные).
+pub fn render(pct: u8, level: Level, size_px: i32, light_taskbar: bool) -> HICON {
+    let s = size_px.max(8);
+    make_icon(&pixels(pct, level, s, light_taskbar), s)
+}
+
+/// ARGB-пиксели значка (строки сверху вниз).
+fn pixels(pct: u8, level: Level, size_px: i32, light_taskbar: bool) -> Vec<u32> {
+    let s = size_px.max(8) as usize;
+    let text = pct.min(99).to_string();
+    let cov = text_coverage(&text, s as i32);
+    // (плашка, цифры) в RGB; на обычном уровне плашки нет — цифры цвета панели задач
+    let (plate, ink) = match level {
+        Level::Normal => (None, if light_taskbar { 0x1b1b1f } else { 0xffffff }),
+        Level::Warn => (Some(0xfc9d5a), 0x000000),
+        Level::Danger => (Some(0xc42b1c), 0xffffff),
+    };
+    let r = s as f32 / 5.0;
+    let mut px = vec![0u32; s * s];
+    for y in 0..s {
+        for x in 0..s {
+            let pa = if plate.is_some() { rounded_cov(x, y, s, r) } else { 0.0 };
+            let ta = cov[y * s + x];
+            let rgb = |c: u32, k: u32| (c >> k) & 0xff;
+            let mix = |k: u32| {
+                let base = plate.map_or(rgb(ink, k) as f32, |p| rgb(p, k) as f32);
+                (base + (rgb(ink, k) as f32 - base) * ta).round() as u32
+            };
+            let a = (pa.max(ta) * 255.0).round() as u32;
+            px[y * s + x] = (a << 24) | (mix(16) << 16) | (mix(8) << 8) | mix(0);
+        }
+    }
+    px
+}
+
+/// Доля пикселя внутри скруглённого квадрата (4×4 подвыборки).
+fn rounded_cov(x: usize, y: usize, s: usize, r: f32) -> f32 {
+    let mut n = 0;
+    for i in 0..4 {
+        for j in 0..4 {
+            let (fx, fy) = (x as f32 + (i as f32 + 0.5) / 4.0, y as f32 + (j as f32 + 0.5) / 4.0);
+            let cx = fx.clamp(r, s as f32 - r);
+            let cy = fy.clamp(r, s as f32 - r);
+            if (fx - cx).powi(2) + (fy - cy).powi(2) <= r * r { n += 1; }
+        }
+    }
+    n as f32 / 16.0
+}
+
+/// Цифры белым по чёрному через GDI со сглаживанием → покрытие 0..1 на пиксель.
+fn text_coverage(text: &str, s: i32) -> Vec<f32> {
+    use windows_sys::Win32::Foundation::{RECT, SIZE};
+    use windows_sys::Win32::Graphics::Gdi::*;
+    let w = crate::winsys::wide(text);
+    let face = crate::winsys::wide("Segoe UI");
+    // SAFETY: DC, шрифт и DIB создаём и удаляем здесь; биты DIB читаем после GdiFlush
+    unsafe {
+        let dc = CreateCompatibleDC(std::ptr::null_mut());
+        let mut bi: BITMAPINFO = std::mem::zeroed();
+        bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: s, biHeight: -s, biPlanes: 1, biBitCount: 32, ..std::mem::zeroed() };
+        let mut bits = std::ptr::null_mut();
+        let bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        let old_bmp = SelectObject(dc, bmp);
+        // самый крупный шрифт, при котором число влезает по ширине
+        let mut h = s + s / 6;
+        let mut font;
+        loop {
+            font = CreateFontW(-h, 0, 0, 0, 700, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, ANTIALIASED_QUALITY as u32, 0, face.as_ptr());
+            let old = SelectObject(dc, font);
+            let mut sz = SIZE { cx: 0, cy: 0 };
+            GetTextExtentPoint32W(dc, w.as_ptr(), w.len() as i32 - 1, &mut sz);
+            SelectObject(dc, old);
+            if sz.cx <= s + 1 || h <= 6 { break; }
+            DeleteObject(font);
+            h -= 1;
+        }
+        let old_font = SelectObject(dc, font);
+        SetTextColor(dc, 0xffffff);
+        SetBkMode(dc, TRANSPARENT as i32);
+        let mut rc = RECT { left: 0, top: 0, right: s, bottom: s };
+        DrawTextW(dc, w.as_ptr(), w.len() as i32 - 1, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
+        GdiFlush();
+        let px = std::slice::from_raw_parts(bits as *const u32, (s * s) as usize);
+        let cov = px.iter().map(|p| ((p >> 8) & 0xff) as f32 / 255.0).collect();
+        SelectObject(dc, old_font);
+        DeleteObject(font);
+        SelectObject(dc, old_bmp);
+        DeleteObject(bmp);
+        DeleteDC(dc);
+        cov
+    }
+}
+
+/// Значок из ARGB-пикселей (прозрачность — альфа-канал, маска пустая).
+fn make_icon(px: &[u32], s: i32) -> HICON {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, ICONINFO};
+    // SAFETY: битмапы создаём, копируем пиксели, после CreateIconIndirect удаляем (значок держит копии)
+    unsafe {
+        let mut bi: BITMAPINFO = std::mem::zeroed();
+        bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: s, biHeight: -s, biPlanes: 1, biBitCount: 32, ..std::mem::zeroed() };
+        let mut bits = std::ptr::null_mut();
+        let color = CreateDIBSection(std::ptr::null_mut(), &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        if color.is_null() { return std::ptr::null_mut(); }
+        std::ptr::copy_nonoverlapping(px.as_ptr(), bits as *mut u32, px.len());
+        let mask_bits = vec![0u8; ((s + 15) / 16 * 2 * s) as usize];
+        let mask = CreateBitmap(s, s, 1, 1, mask_bits.as_ptr().cast());
+        let ii = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
+        let icon = CreateIconIndirect(&ii);
+        DeleteObject(color);
+        DeleteObject(mask);
+        icon
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+
+    #[test]
+    fn levels() {
+        assert_eq!(level(79, 80, 90), Level::Normal);
+        assert_eq!(level(80, 80, 90), Level::Warn);
+        assert_eq!(level(90, 80, 90), Level::Danger);
+        assert_eq!(level(85, 85, 85), Level::Danger);
+    }
+
+    #[test]
+    fn tip_format() {
+        let st = Status { total: 16 * GIB, avail: 59 * GIB / 10, load_pct: 63, ..Default::default() };
+        assert_eq!(tip(&st), "Память: 63 % (10,1 из 16 ГБ)");
+        assert_eq!(gb(8 * GIB), "8");
+        assert_eq!(gb(GIB / 2), "0,5");
+    }
+
+    /// Глазами: `cargo test -- --ignored dump_icons` → target/icons.bmp (крупно, на сером фоне панели).
+    #[test]
+    #[ignore]
+    fn dump_icons() {
+        let (s, zoom) = (32usize, 8usize);
+        let cases = [(63, Level::Normal, false), (63, Level::Normal, true), (85, Level::Warn, false), (100, Level::Danger, false), (7, Level::Normal, false)];
+        let (w, h) = (s * zoom * cases.len(), s * zoom);
+        let mut img = vec![0u32; w * h];
+        for (i, &(pct, lvl, light)) in cases.iter().enumerate() {
+            let bg = if light { 0xeeeeee } else { 0x202020 };
+            let px = pixels(pct, lvl, s as i32, light);
+            for y in 0..h {
+                for x in 0..s * zoom {
+                    let p = px[(y / zoom) * s + x / zoom];
+                    let a = (p >> 24) as f32 / 255.0;
+                    let ch = |k: u32| (((bg >> k) & 0xff) as f32 * (1.0 - a) + ((p >> k) & 0xff) as f32 * a) as u32;
+                    img[y * w + i * s * zoom + x] = (ch(16) << 16) | (ch(8) << 8) | ch(0);
+                }
+            }
+        }
+        let mut f = Vec::new();
+        let data = (w * h * 4) as u32;
+        f.extend(b"BM"); f.extend((54 + data).to_le_bytes()); f.extend([0u8; 4]); f.extend(54u32.to_le_bytes());
+        f.extend(40u32.to_le_bytes()); f.extend((w as i32).to_le_bytes()); f.extend((-(h as i32)).to_le_bytes());
+        f.extend(1u16.to_le_bytes()); f.extend(32u16.to_le_bytes()); f.extend([0u8; 24]);
+        for p in img { f.extend(p.to_le_bytes()); }
+        std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/target/icons.bmp"), f).unwrap();
+    }
+
+    #[test]
+    fn render_makes_icon() {
+        for size in [16, 20, 24, 32] {
+            for (pct, lvl) in [(5, Level::Normal), (85, Level::Warn), (100, Level::Danger)] {
+                let h = render(pct, lvl, size, false);
+                assert!(!h.is_null(), "{size} {pct}");
+                // SAFETY: наш значок
+                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyIcon(h) };
+            }
+        }
+    }
+}

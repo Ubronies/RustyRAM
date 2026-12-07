@@ -10,5 +10,6 @@ pub mod procs;
 pub mod service;
 pub mod settings;
 pub mod svc_client;
+pub mod trayicon;
 pub mod update;
 pub mod winsys;

@@ -1,6 +1,9 @@
 //! RustyRAM: одна программа в двух ролях — значок в трее у пользователя и служба (`--service`).
 #![windows_subsystem = "windows"]
 
+mod app;
+mod tray;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Mode { Tray, Service, InstallService, UninstallService, RestartService, Settings, Uninstall }
 
@@ -33,7 +36,8 @@ fn main() {
         Mode::InstallService => done("установка службы", install::install_service()),
         Mode::UninstallService => done("удаление службы", install::uninstall_service()),
         Mode::RestartService => done("перезапуск службы", install::restart_service()),
-        Mode::Tray | Mode::Settings | Mode::Uninstall => {}
+        Mode::Tray | Mode::Settings => app::run(),
+        Mode::Uninstall => {}
     }
 }
 
