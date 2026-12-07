@@ -1,8 +1,13 @@
 //! RustyRAM: одна программа в двух ролях — значок в трее у пользователя и служба (`--service`).
 #![windows_subsystem = "windows"]
 
+slint::include_modules!();
+
 mod app;
+mod popup;
 mod tray;
+#[cfg(test)]
+mod test_ui;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Mode { Tray, Service, InstallService, UninstallService, RestartService, Settings, Uninstall }

@@ -62,3 +62,34 @@ pub fn is_win10() -> bool {
     let build: u32 = String::from_utf16_lossy(&buf[..(n as usize / 2).saturating_sub(1)]).parse().unwrap_or(22000);
     r == 0 && build < 22000
 }
+
+/// Тёмная тема приложений в Windows (Параметры → Персонализация → Цвета).
+pub fn system_dark() -> bool {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let (key, name) = (wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), wide("AppsUseLightTheme"));
+    let (mut light, mut size) = (1u32, 4u32);
+    // SAFETY: строки с NUL, выход — DWORD на 4 байта
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, null_mut(), (&mut light as *mut u32).cast(), &mut size) };
+    light == 0
+}
+
+/// Запустить `exe args` с правами администратора (окно UAC) и дождаться. `None` — отказались в UAC или не запустилось.
+pub fn run_elevated(exe: &std::path::Path, args: &str) -> Option<u32> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+    let (verb, file, params) = (wide("runas"), wide(&exe.to_string_lossy()), wide(args));
+    // SAFETY: строки живут до конца функции; хэндл процесса закрываем сами
+    unsafe {
+        let mut si: SHELLEXECUTEINFOW = std::mem::zeroed();
+        si.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+        si.fMask = SEE_MASK_NOCLOSEPROCESS;
+        (si.lpVerb, si.lpFile, si.lpParameters, si.nShow) = (verb.as_ptr(), file.as_ptr(), params.as_ptr(), 0);
+        if ShellExecuteExW(&mut si) == 0 || si.hProcess.is_null() { return None; }
+        WaitForSingleObject(si.hProcess, INFINITE);
+        let mut code = 1u32;
+        GetExitCodeProcess(si.hProcess, &mut code);
+        CloseHandle(si.hProcess);
+        Some(code)
+    }
+}

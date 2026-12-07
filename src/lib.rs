@@ -2,6 +2,7 @@
 pub mod applog;
 pub mod auto;
 pub mod clean;
+pub mod history;
 pub mod ipc;
 pub mod leak;
 pub mod mem;

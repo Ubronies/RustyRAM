@@ -1,0 +1,164 @@
+// Поп-ап над треем, как у часов Windows: сколько памяти занято, график за час, кто её ест,
+// состояние службы и одна большая кнопка «Очистить».
+import { Theme } from "theme.slint";
+import { Caption, Label, Button, IconButton, Link, Bar } from "controls.slint";
+
+export struct ProcRow { pid: int, name: string, mb: string }
+
+export component Popup inherits Window {
+    title: "RustyRAM";
+    no-frame: true;
+    always-on-top: true;
+    in property <bool> acrylic;
+    background: acrylic ? transparent : Theme.card;
+    default-font-family: Theme.font;
+    width: 340px;
+    height: 496px;
+
+    in property <int> pct;
+    in property <string> used; // «10,1 из 16 ГБ»
+    in property <int> level; // 0 — норма, 1 — много, 2 — почти кончилась
+    in property <string> line; // контуры графика в рамке 308 × 64 (= размер графика)
+    in property <string> area;
+    in property <[ProcRow]> procs;
+    // 0 — проверяю, 1 — работает, 2 — не установлена, 3 — устарела, 4 — не отвечает, 5 — устанавливаю
+    in property <int> svc;
+    in property <bool> busy;
+    in property <string> note;
+    callback clean();
+    callback settings();
+    callback trim(int);
+    callback install();
+    callback dismiss();
+
+    property <color> tint: level == 2 ? Theme.red : level == 1 ? Theme.orange : Theme.accent;
+
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.dismiss(); return accept; }
+            reject
+        }
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    spacing: 0px;
+                    Text {
+                        text: "\{root.pct} %";
+                        color: Theme.text;
+                        font-family: Theme.display-font;
+                        font-size: 34px;
+                        font-weight: 600;
+                    }
+                    Caption { text: "Занято \{root.used}"; }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                IconButton { glyph: "\u{E713}"; label: "Настройки"; clicked => { root.settings(); } }
+            }
+
+            Bar { value: root.pct / 100; tint: root.tint; }
+
+            VerticalLayout {
+                spacing: 4px;
+                Caption { text: "За последний час"; }
+                Rectangle {
+                    height: 64px;
+                    border-radius: Theme.radius-control;
+                    background: Theme.subtle;
+                    clip: true;
+                    Path {
+                        width: parent.width;
+                        height: parent.height;
+                        viewbox-width: 308;
+                        viewbox-height: 64;
+                        commands: root.area;
+                        fill: root.tint.with-alpha(0.18);
+                        stroke-width: 0px;
+                    }
+                    Path {
+                        width: parent.width;
+                        height: parent.height;
+                        viewbox-width: 308;
+                        viewbox-height: 64;
+                        commands: root.line;
+                        stroke: root.tint;
+                        fill: transparent;
+                        stroke-width: 1.5px;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                spacing: 0px;
+                Caption { text: "Больше всего памяти у ваших программ"; }
+                for p in root.procs: HorizontalLayout {
+                    height: 28px;
+                    spacing: 8px;
+                    Label { text: p.name; overflow: elide; horizontal-stretch: 1; }
+                    Caption { text: p.mb; vertical-alignment: center; wrap: no-wrap; }
+                    Link {
+                        text: "Поджать";
+                        font-size: Theme.caption;
+                        vertical-alignment: center;
+                        clicked => { root.trim(p.pid); }
+                    }
+                }
+            }
+
+            Rectangle { vertical-stretch: 1; }
+
+            HorizontalLayout {
+                spacing: 8px;
+                height: 32px;
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: root.svc == 1 ? Theme.green : root.svc == 0 || root.svc == 5 ? Theme.tertiary : Theme.orange;
+                }
+                Caption {
+                    vertical-alignment: center;
+                    wrap: no-wrap;
+                    horizontal-stretch: 1;
+                    text: root.svc == 1 ? "Служба работает" : root.svc == 2 ? "Служба не установлена"
+                        : root.svc == 3 ? "Служба устарела" : root.svc == 4 ? "Служба не отвечает"
+                        : root.svc == 5 ? "Устанавливаю службу…" : "Проверяю службу…";
+                }
+                if root.svc == 2 || root.svc == 3: Button {
+                    glyph: "\u{EA18}"; // щит UAC: понадобятся права администратора
+                    text: root.svc == 2 ? "Установить службу" : "Обновить службу";
+                    clicked => { root.install(); }
+                }
+            }
+
+            Button {
+                height: 36px;
+                primary: true;
+                text: root.busy ? "Очищаю…" : "Очистить";
+                enabled: !root.busy;
+                clicked => { root.clean(); }
+            }
+
+            Caption {
+                height: 16px;
+                text: root.note;
+                horizontal-alignment: center;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+        }
+    }
+
+    // тонкая рамка поверх Acrylic, как у системных всплывающих окон
+    Rectangle {
+        border-width: 1px;
+        border-color: Theme.card-stroke;
+        border-radius: 8px;
+    }
+}

@@ -1,5 +1,6 @@
 //! Значок в трее: процент занятой памяти цифрами; при нехватке памяти — на жёлтой или красной плашке.
 use crate::mem::Status;
+use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::UI::WindowsAndMessaging::HICON;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -21,6 +22,20 @@ const GIB: f64 = (1u64 << 30) as f64;
 pub fn gb(bytes: u64) -> String {
     let tenths = (bytes as f64 / GIB * 10.0).round() as u64;
     if tenths % 10 == 0 { format!("{}", tenths / 10) } else { format!("{},{}", tenths / 10, tenths % 10) }
+}
+
+/// Где поставить поп-ап `size` (физ. пиксели) у значка `icon` на мониторе с рабочей областью `work`:
+/// у панели задач с той стороны, где она, на отступе 12 px, правым (нижним) краем к значку, не выходя за `work`.
+pub fn place(icon: RECT, work: RECT, size: (i32, i32)) -> (i32, i32) {
+    const GAP: i32 = 12;
+    let (w, h) = size;
+    let (x, y) = if icon.top >= work.bottom { (icon.right - w, work.bottom - h - GAP) }
+        else if icon.bottom <= work.top { (icon.right - w, work.top + GAP) }
+        else if icon.right <= work.left { (work.left + GAP, icon.bottom - h) }
+        else if icon.left >= work.right { (work.right - w - GAP, icon.bottom - h) }
+        else { (icon.right - w, icon.top - h - GAP) };
+    // max после min: окно больше рабочей области прижимается к её левому верхнему углу, а не паникует, как clamp
+    (x.min(work.right - w - GAP).max(work.left + GAP), y.min(work.bottom - h - GAP).max(work.top + GAP))
 }
 
 /// Значок `size_px`×`size_px`. `light_taskbar` — светлая панель задач (цифры тёмные).
@@ -187,6 +202,25 @@ mod tests {
         f.extend(1u16.to_le_bytes()); f.extend(32u16.to_le_bytes()); f.extend([0u8; 24]);
         for p in img { f.extend(p.to_le_bytes()); }
         std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/target/icons.bmp"), f).unwrap();
+    }
+
+    fn r(left: i32, top: i32, right: i32, bottom: i32) -> RECT { RECT { left, top, right, bottom } }
+
+    #[test]
+    fn popup_position() {
+        let size = (360, 480);
+        // панель снизу: над значком, правым краем по значку, над рабочей областью
+        assert_eq!(place(r(1800, 1040, 1824, 1064), r(0, 0, 1920, 1032), size), (1464, 540));
+        // значок у левого края экрана — окно не вылезает влево
+        assert_eq!(place(r(10, 1040, 34, 1064), r(0, 0, 1920, 1032), size), (12, 540));
+        // панель слева — справа от неё, нижним краем по значку
+        assert_eq!(place(r(8, 1000, 40, 1032), r(48, 0, 1920, 1080), size), (60, 552));
+        // панель справа — слева от неё
+        assert_eq!(place(r(1880, 1000, 1912, 1032), r(0, 0, 1872, 1080), size), (1500, 552));
+        // панель сверху — под ней
+        assert_eq!(place(r(1800, 8, 1824, 32), r(0, 40, 1920, 1080), size), (1464, 52));
+        // значок внутри рабочей области (панель скрывается) — над значком
+        assert_eq!(place(r(1800, 1050, 1824, 1074), r(0, 0, 1920, 1080), size), (1464, 558));
     }
 
     #[test]
