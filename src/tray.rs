@@ -71,10 +71,21 @@ pub fn release() {
 
 /// Попросить запущенную копию выйти (для `--uninstall`).
 pub fn ask_running_to_quit() {
-    // SAFETY: имя класса — строка с NUL
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
+    // ждём сам процесс, а не окно: exe отпускается только с выходом процесса, а его перезапишут
+    // SAFETY: имя класса — строка с NUL; хэндл процесса закрываем в конце
     unsafe {
         let h = FindWindowW(wide(CLASS).as_ptr(), null());
-        if !h.is_null() { PostMessageW(h, WM_EXIT, 0, 0); std::thread::sleep(Duration::from_secs(2)); }
+        if h.is_null() { return; }
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, &mut pid);
+        let p = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid);
+        PostMessageW(h, WM_EXIT, 0, 0);
+        if p.is_null() { std::thread::sleep(Duration::from_secs(3)); return; }
+        // за 3 с не закрылась — зависла: завершаем сами
+        if WaitForSingleObject(p, 3000) != 0 { TerminateProcess(p, 0); WaitForSingleObject(p, 2000); }
+        CloseHandle(p);
     }
 }
 

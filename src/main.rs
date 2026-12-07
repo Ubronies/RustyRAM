@@ -44,7 +44,7 @@ fn main() {
         Mode::InstallService => done("установка службы", install::install_service()),
         Mode::UninstallService => done("удаление службы", install::uninstall_service()),
         Mode::RestartService => done("перезапуск службы", install::restart_service()),
-        Mode::Tray => app::run(false),
+        Mode::Tray => if !crate::install::take_over() { app::run(false) },
         Mode::Settings => app::run(true),
         Mode::Uninstall => crate::install::uninstall(),
     }

@@ -69,13 +69,7 @@ fn reg_dword(name: &str, val: u32) {
 /// («Пуск», Проводник, панель задач). Пересоздаём ярлыки (заодно появится «Удалить», если его не было)
 /// и `ie4uinit -show` просит Windows перечитать значки. В фоне: PowerShell для ярлыков небыстрый.
 pub fn refresh_icons_if_updated() {
-    let (k, n) = (wide(UNINSTALL_KEY), wide("DisplayVersion"));
-    let mut buf = [0u16; 32];
-    let mut len = (buf.len() * 2) as u32;
-    // SAFETY: строки с NUL, буфер и его размер в байтах
-    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, k.as_ptr(), n.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut len) };
-    let old = String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1)]);
-    if r == 0 && old == env!("CARGO_PKG_VERSION") { return; }
+    if registered_version().as_deref() == Some(env!("CARGO_PKG_VERSION")) { return; }
     std::thread::spawn(|| {
         // удаляем и создаём заново: перезапись того же .lnk «Пуск» может не заметить
         let _ = std::fs::remove_file(shortcut_path());
@@ -86,6 +80,47 @@ pub fn refresh_icons_if_updated() {
         if pinned.exists() { let _ = shortcut(&pinned, &installed_exe(), "", "RustyRAM — очистка памяти"); }
         let _ = Command::new("ie4uinit.exe").arg("-show").creation_flags(CREATE_NO_WINDOW).spawn();
     });
+}
+
+/// Версия установленной копии из «Параметров → Приложения».
+fn registered_version() -> Option<String> {
+    let (k, n) = (wide(UNINSTALL_KEY), wide("DisplayVersion"));
+    let mut buf = [0u16; 32];
+    let mut len = (buf.len() * 2) as u32;
+    // SAFETY: строки с NUL, буфер и его размер в байтах
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, k.as_ptr(), n.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut len) };
+    (r == 0).then(|| String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1)]))
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Start { Here, Install { first: bool }, RunInstalled }
+
+/// Что делать при обычном запуске. `here` — запущены из папки установки, `dev` — из target\.
+fn on_start(here: bool, dev: bool, installed: Option<&str>, ours: &str) -> Start {
+    match installed {
+        _ if here || dev => Start::Here,
+        Some(v) if rustyram::update::is_newer(v, ours) => Start::RunInstalled,
+        v => Start::Install { first: v.is_none() },
+    }
+}
+
+/// Запущена копия не из папки установки (скачали, собрали в dist): сама закрывает работающую,
+/// ставит или обновляет установку с ярлыками и перезапускается оттуда. true — этой копии выйти.
+pub fn take_over() -> bool {
+    let installed = if installed_exe().exists() { registered_version() } else { None };
+    match on_start(is_installed(), is_dev_build(), installed.as_deref(), env!("CARGO_PKG_VERSION")) {
+        Start::Here => false,
+        Start::RunInstalled => launch(&installed_exe(), "").is_ok(),
+        Start::Install { first } => {
+            crate::tray::ask_running_to_quit();
+            match install().and_then(|exe| launch(&exe, if first { SETTINGS_ARG } else { "" })) {
+                Ok(()) => true,
+                Err(e) => { message(&format!("Не удалось установить RustyRAM: {e}
+
+Работаю отсюда."), MB_OK | MB_ICONINFORMATION); false }
+            }
+        }
+    }
 }
 
 fn shortcuts(target: &Path) -> Result<(), String> {
@@ -120,7 +155,11 @@ pub fn install() -> Result<PathBuf, String> {
     Ok(target)
 }
 
-pub fn launch(exe: &Path, arg: &str) -> Result<(), String> { Command::new(exe).arg(arg).spawn().map(drop).map_err(|e| e.to_string()) }
+pub fn launch(exe: &Path, arg: &str) -> Result<(), String> {
+    let mut c = Command::new(exe);
+    if !arg.is_empty() { c.arg(arg); }
+    c.spawn().map(drop).map_err(|e| e.to_string())
+}
 
 fn message(text: &str, flags: u32) -> i32 {
     let (t, c) = (wide(text), wide("RustyRAM"));
@@ -156,6 +195,20 @@ pub fn uninstall() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_decision() {
+        // из папки установки и сборки разработчика — работаем как есть
+        assert_eq!(on_start(true, false, Some("0.1.0"), "0.1.0"), Start::Here);
+        assert_eq!(on_start(false, true, None, "0.1.0"), Start::Here);
+        // скачанная копия: нет установки — ставим, первый раз с окном настроек
+        assert_eq!(on_start(false, false, None, "0.1.0"), Start::Install { first: true });
+        // та же или новее — ставим поверх (пересобранная 0.1.0 тоже обновляет)
+        assert_eq!(on_start(false, false, Some("0.1.0"), "0.1.0"), Start::Install { first: false });
+        assert_eq!(on_start(false, false, Some("0.1.0"), "0.2.0"), Start::Install { first: false });
+        // старая скачанная копия не откатывает установленную — запускаем ту
+        assert_eq!(on_start(false, false, Some("0.3.0"), "0.2.0"), Start::RunInstalled);
+    }
 
     #[test]
     fn quotes_for_powershell() { assert_eq!(ps_quote(r"C:\Users\O'Neil\a.lnk"), r"'C:\Users\O''Neil\a.lnk'"); }
