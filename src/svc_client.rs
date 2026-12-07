@@ -1,0 +1,112 @@
+//! Программа в трее → служба: подключиться к каналу, поздороваться, задать вопрос.
+//! Всё с тайм-аутом: зависшая служба не должна подвешивать трей. Звать только из фонового потока.
+use crate::ipc::{self, Request, Response};
+use std::time::Duration;
+use windows_sys::Win32::Foundation::HANDLE;
+
+pub const TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SvcErr { NotInstalled, Outdated { service: String }, Timeout, Io(String) }
+
+pub struct Conn { h: HANDLE, admin: bool, timeout: Duration }
+
+// SAFETY: хэндл канала можно использовать из любого потока, но не из двух сразу (&mut self)
+unsafe impl Send for Conn {}
+
+impl Conn {
+    pub fn open(timeout: Duration) -> Result<Conn, SvcErr> { Self::open_at(ipc::PIPE, timeout) }
+    pub fn open_at(name: &str, timeout: Duration) -> Result<Conn, SvcErr> {
+        use windows_sys::Win32::Foundation::*;
+        use windows_sys::Win32::Storage::FileSystem::*;
+        use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
+        let n = crate::winsys::wide(name);
+        let gone = |e: u32| match e {
+            ERROR_FILE_NOT_FOUND => SvcErr::NotInstalled,
+            ERROR_SEM_TIMEOUT | ERROR_PIPE_BUSY => SvcErr::Timeout,
+            e => SvcErr::Io(std::io::Error::from_raw_os_error(e as i32).to_string()),
+        };
+        // SAFETY: имя с NUL; хэндл отдаём Conn, он его закроет
+        let h = unsafe {
+            if WaitNamedPipeW(n.as_ptr(), timeout.as_millis() as u32) == 0 { return Err(gone(GetLastError())); }
+            // уровень «опознание»: служба узнает, кто мы, но действовать от нашего имени не сможет
+            let h = CreateFileW(n.as_ptr(), GENERIC_READ | GENERIC_WRITE, 0, std::ptr::null(), OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, std::ptr::null_mut());
+            if h == INVALID_HANDLE_VALUE { return Err(gone(GetLastError())); }
+            h
+        };
+        let mut c = Conn { h, admin: false, timeout };
+        match c.call(Request::Hello { proto: ipc::PROTO, version: env!("CARGO_PKG_VERSION").into() })? {
+            Response::Hello { proto, is_admin, .. } if ipc::proto_ok(proto) => { c.admin = is_admin; Ok(c) }
+            Response::Hello { version, .. } => Err(SvcErr::Outdated { service: version }),
+            r => Err(SvcErr::Io(format!("служба ответила не по протоколу: {r:?}"))),
+        }
+    }
+
+    pub fn call(&mut self, req: Request) -> Result<Response, SvcErr> {
+        let io = |e: std::io::Error| if e.kind() == std::io::ErrorKind::TimedOut { SvcErr::Timeout } else { SvcErr::Io(e.to_string()) };
+        crate::pipeio::write_all(self.h, &ipc::encode(&req), self.timeout).map_err(io)?;
+        let line = crate::pipeio::read_line(self.h, self.timeout).map_err(io)?;
+        ipc::decode(&line).map_err(SvcErr::Io)
+    }
+    /// Служба считает нас администратором.
+    pub fn is_admin(&self) -> bool { self.admin }
+}
+
+impl Drop for Conn {
+    // SAFETY: хэндл наш, закрываем один раз
+    fn drop(&mut self) { unsafe { windows_sys::Win32::Foundation::CloseHandle(self.h) }; }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn name() -> String {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        format!(r"\\.\pipe\RustyRAM-test-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Сервер-заглушка: принимает одно соединение, читает Hello, отвечает `reply` (или молчит), держит канал.
+    fn stub(name: &str, reply: Option<Response>) -> std::thread::JoinHandle<()> {
+        let pipe = crate::pipeio::create(name, false).expect("канал");
+        std::thread::spawn(move || {
+            let p = pipe;
+            crate::pipeio::accept(p.0, Duration::from_secs(5)).unwrap();
+            let _ = crate::pipeio::read_line(p.0, Duration::from_secs(5));
+            if let Some(r) = reply { crate::pipeio::write_all(p.0, &ipc::encode(&r), Duration::from_secs(5)).unwrap(); }
+            std::thread::sleep(Duration::from_secs(4));
+        })
+    }
+
+    #[test]
+    fn not_installed_when_no_pipe() {
+        let t = Instant::now();
+        assert_eq!(Conn::open_at(&name(), TIMEOUT).err(), Some(SvcErr::NotInstalled));
+        assert!(t.elapsed() < TIMEOUT);
+    }
+
+    #[test]
+    fn client_times_out_fast() {
+        let n = name();
+        let _s = stub(&n, None);
+        let t = Instant::now();
+        assert_eq!(Conn::open_at(&n, TIMEOUT).err(), Some(SvcErr::Timeout));
+        assert!(t.elapsed() < Duration::from_millis(2500), "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn outdated_detected() {
+        let n = name();
+        let _s = stub(&n, Some(Response::Hello { proto: 99, version: "9.0.0".into(), is_admin: false }));
+        assert_eq!(Conn::open_at(&n, TIMEOUT).err(), Some(SvcErr::Outdated { service: "9.0.0".into() }));
+    }
+
+    #[test]
+    fn hello_gives_admin_flag() {
+        let n = name();
+        let _s = stub(&n, Some(Response::Hello { proto: ipc::PROTO, version: "0.1.0".into(), is_admin: true }));
+        assert!(Conn::open_at(&n, TIMEOUT).unwrap().is_admin());
+    }
+}
