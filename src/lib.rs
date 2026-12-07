@@ -2,7 +2,9 @@
 pub mod applog;
 pub mod auto;
 pub mod clean;
+pub mod fullscreen;
 pub mod history;
+pub mod hotkey;
 pub mod ipc;
 pub mod leak;
 pub mod mem;

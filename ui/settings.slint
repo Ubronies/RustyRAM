@@ -63,6 +63,9 @@ export global Cfg {
     in property <string> update-status;
     in property <bool> update-busy;
     in property <bool> can-install;
+    // найдена новая версия с проверяемым exe: кнопка «Обновить»
+    in property <string> update-ready;
+    callback apply-update();
     callback check-updates();
     callback install-start();
     callback open-url(string);
@@ -414,7 +417,8 @@ component AboutPage inherits VerticalLayout {
             Row {
                 title: "RustyRAM " + Cfg.version;
                 hint: Cfg.update-status != "" ? Cfg.update-status : "Очистка памяти для Windows 10 и 11. Свободная программа, лицензия MIT.";
-                Button { text: Cfg.update-busy ? "Проверяю…" : "Проверить обновления"; enabled: !Cfg.update-busy; clicked => { Cfg.check-updates(); } }
+                if Cfg.update-ready == "": Button { text: Cfg.update-busy ? "Проверяю…" : "Проверить обновления"; enabled: !Cfg.update-busy; clicked => { Cfg.check-updates(); } }
+                if Cfg.update-ready != "": Button { primary: true; text: Cfg.update-busy ? "Скачиваю…" : "Обновить до " + Cfg.update-ready; enabled: !Cfg.update-busy; clicked => { Cfg.apply-update(); } }
             }
             if Cfg.can-install: Sep {}
             if Cfg.can-install: Row {

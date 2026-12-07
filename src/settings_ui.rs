@@ -51,6 +51,9 @@ thread_local! {
     static WIN: RefCell<Option<SettingsWindow>> = const { RefCell::new(None) };
     /// Служба: (состояние, служба считает нас админом) — как в поп-апе.
     static SVC: std::cell::Cell<(i32, bool)> = const { std::cell::Cell::new((0, false)) };
+    /// найденное обновление: с exe и SHA-256 из GitHub — иначе не предлагаем
+    static PENDING: RefCell<Option<update::Release>> = const { RefCell::new(None) };
+    static UPDATE_STATUS: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 fn win() -> Option<SettingsWindow> { WIN.with(|w| w.borrow().as_ref().map(|w| w.clone_strong())) }
@@ -133,7 +136,8 @@ fn wire(app: &Shared, w: &SettingsWindow) {
     });
     cfg.on_open_url(|u| { let _ = std::process::Command::new("explorer").arg(u.as_str()).spawn(); });
     cfg.on_check_updates(check_updates);
-    cfg.on_install_start(|| {});
+    cfg.on_apply_update(apply_update);
+    cfg.on_install_start(app::install_to_start);
 }
 
 fn save_and_fill(app: &Shared) {
@@ -164,6 +168,9 @@ fn fill(app: &Shared, w: &SettingsWindow) {
     cfg.set_notify(s.notify);
     cfg.set_autostart(s.autostart);
     cfg.set_svc_log(rustyram::service::install::log_path().display().to_string().into());
+    cfg.set_can_install(!crate::install::is_installed() && !crate::install::is_dev_build());
+    cfg.set_update_status(UPDATE_STATUS.with(|u| u.borrow().clone()).into());
+    cfg.set_update_ready(PENDING.with(|p| p.borrow().as_ref().map(|r| r.version.clone()).unwrap_or_default()).into());
     refresh(app);
 }
 
@@ -221,7 +228,9 @@ fn read_back(app: &Shared) {
         s.hotkey = hotkey;
         let clamped = s.clone().clamped();
         *s = clamped;
+        a.apply_auto();
     }
+    cfg.set_hotkey_error(app::apply_hotkey(app).into());
     save_and_fill(app);
 }
 
@@ -293,19 +302,82 @@ fn elevated(arg: &'static str) {
     });
 }
 
-fn check_updates() {
+/// Итог проверки обновлений: строкой в «О программе» (и запомнить — окно могут открыть позже).
+fn set_update(text: String, busy: bool) {
+    UPDATE_STATUS.with(|u| *u.borrow_mut() = text.clone());
     let Some(w) = win() else { return };
-    w.global::<Cfg>().set_update_busy(true);
+    let c = w.global::<Cfg>();
+    c.set_update_busy(busy);
+    c.set_update_status(text.into());
+    c.set_update_ready(PENDING.with(|p| p.borrow().as_ref().map(|r| r.version.clone()).unwrap_or_default()).into());
+}
+
+/// Новая версия годится, только если у exe есть SHA-256 от GitHub: без него не проверить, что скачали.
+fn offer(r: update::Release) -> String {
+    let v = r.version.clone();
+    if r.exe_url.is_some() && r.digest.is_some() {
+        PENDING.with(|p| *p.borrow_mut() = Some(r));
+        format!("Вышла версия {v}")
+    } else {
+        format!("Вышла версия {v}, но в релизе нет проверяемого exe — скачайте её со страницы GitHub")
+    }
+}
+
+/// Кнопка «Проверить обновления» (и пункт трея).
+pub fn check_updates() {
+    set_update("Проверяю обновления…".into(), true);
     std::thread::spawn(|| {
-        let text = match update::latest() {
-            Ok(Some(r)) if update::is_newer(&r.version, env!("CARGO_PKG_VERSION")) => format!("Вышла версия {}", r.version),
-            Ok(_) => "У вас последняя версия".to_string(),
-            Err(e) => format!("Не удалось проверить: {e}"),
-        };
+        let r = update::latest();
         let _ = slint::invoke_from_event_loop(move || {
-            let Some(w) = win() else { return };
-            w.global::<Cfg>().set_update_busy(false);
-            w.global::<Cfg>().set_update_status(text.into());
+            let text = match r {
+                Ok(Some(r)) if update::is_newer(&r.version, env!("CARGO_PKG_VERSION")) => offer(r),
+                Ok(_) => format!("У вас последняя версия ({})", env!("CARGO_PKG_VERSION")),
+                Err(e) => format!("Не удалось проверить: {e}"),
+            };
+            set_update(text, false);
+        });
+    });
+}
+
+/// Тихо через минуту после старта: нашлось — одно уведомление, ошибки сети молча.
+pub fn check_updates_quietly() {
+    slint::Timer::single_shot(std::time::Duration::from_secs(60), || {
+        std::thread::spawn(|| {
+            let Ok(Some(r)) = update::latest() else { return };
+            if !update::is_newer(&r.version, env!("CARGO_PKG_VERSION")) { return; }
+            let _ = slint::invoke_from_event_loop(move || {
+                let v = r.version.clone();
+                let text = offer(r);
+                set_update(text, false);
+                crate::tray::toast(&format!("Вышла RustyRAM {v}"), "Обновить можно в настройках, «О программе»");
+            });
+        });
+    });
+}
+
+/// «Обновить до …»: скачать, сверить SHA-256, подменить exe, запустить новую копию и уйти.
+fn apply_update() {
+    let Some(rel) = PENDING.with(|p| p.borrow().clone()) else { return };
+    set_update("Скачиваю обновление…".into(), true);
+    std::thread::spawn(move || {
+        let r = (|| -> Result<std::path::PathBuf, String> {
+            let (url, digest) = (rel.exe_url.ok_or("нет exe")?, rel.digest.ok_or("нет SHA-256")?);
+            let bytes = update::https_get(&url, |_, _| {})?;
+            update::verify(&bytes, &digest)?;
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            update::swap_in(&exe, &bytes)?;
+            Ok(exe)
+        })();
+        let _ = slint::invoke_from_event_loop(move || match r {
+            Ok(exe) => {
+                // мьютекс отпускаем заранее, иначе новая копия решит, что она вторая
+                crate::tray::release();
+                match crate::install::launch(&exe, crate::install::SETTINGS_ARG) {
+                    Ok(()) => crate::tray::exit_now(),
+                    Err(e) => set_update(format!("Обновилось, но не запустилось: {e}. Запустите RustyRAM заново."), false),
+                }
+            }
+            Err(e) => set_update(format!("Не обновилось: {e}"), false),
         });
     });
 }

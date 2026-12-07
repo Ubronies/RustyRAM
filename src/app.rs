@@ -6,6 +6,10 @@ use rustyram::settings::{Areas, Settings};
 use rustyram::svc_client::{Conn, SvcErr, TIMEOUT};
 use rustyram::history::Ring;
 use rustyram::leak::Tracker;
+use rustyram::auto::Scheduler;
+use rustyram::service::server::now_s;
+use rustyram::{fullscreen, hotkey};
+use crate::install;
 use crate::settings_ui::{self, Section};
 use std::collections::HashSet;
 use std::time::Instant;
@@ -63,6 +67,28 @@ pub struct App {
     pub leaks: HashSet<u32>,
     started: Instant,
     ticks: u64,
+    /// автоочистка без службы — сама программа по `settings.auto`
+    sched: Scheduler,
+    /// служба отвечает (проверка раз в минуту): тогда автоочистку делает она, а мы только просим паузу
+    svc_up: bool,
+    last_pause_sent: Option<u64>,
+    was_fullscreen: bool,
+}
+
+impl App {
+    /// Настройки автоочистки поменялись — планировщику.
+    pub fn apply_auto(&mut self) { self.sched.set_config(self.settings.auto); }
+}
+
+/// Зарегистрировать горячую клавишу из настроек; ошибка — строкой для окна настроек.
+pub fn apply_hotkey(app: &Shared) -> String {
+    let s = app.borrow().settings.hotkey.clone();
+    if s.trim().is_empty() { tray::set_hotkey(0, 0); return String::new(); }
+    match hotkey::parse(&s) {
+        None => { tray::set_hotkey(0, 0); "Не понял сочетание. Пример: Ctrl+F1 или Ctrl+Shift+M".into() }
+        Some((m, vk)) if !tray::set_hotkey(m, vk) => "Это сочетание уже занято другой программой".into(),
+        Some(_) => String::new(),
+    }
 }
 
 pub type Shared = Rc<RefCell<App>>;
@@ -72,12 +98,19 @@ pub fn run(open_settings: bool) {
     // окна маленькие и живут недолго: рисуем видеокартой, нет OpenGL — программно
     let sel = || slint::BackendSelector::new().with_winit_window_attributes_hook(popup::window_attributes);
     if sel().renderer_name("femtovg".into()).select().is_err() { let _ = sel().renderer_name("software".into()).select(); }
-    let app: Shared = Rc::new(RefCell::new(App { settings: Settings::load(), hist: Ring::new(1800), last_icon: None, busy: false, leak: Tracker::new(), leaks: HashSet::new(), started: Instant::now(), ticks: 0 }));
+    let app: Shared = Rc::new(RefCell::new(App { settings: Settings::load(), hist: Ring::new(1800), last_icon: None, busy: false, leak: Tracker::new(), leaks: HashSet::new(), started: Instant::now(), ticks: 0, sched: Scheduler::new(Default::default()), svc_up: false, last_pause_sent: None, was_fullscreen: false }));
     APP.with(|s| *s.borrow_mut() = Some(app.clone()));
     let a = app.clone();
     tray::install(move |cmd| on_cmd(&a, cmd));
-    tray::set_can_install(false);
+    tray::set_can_install(!install::is_installed() && !install::is_dev_build());
+    if let Ok(exe) = std::env::current_exe() { rustyram::update::cleanup(&exe); }
+    if install::is_installed() { install::refresh_icons_if_updated(); }
+    app.borrow_mut().apply_auto();
+    let err = apply_hotkey(&app);
+    if !err.is_empty() { applog::log(&format!("горячая клавиша: {err}")); }
     tick(&app);
+    probe_service();
+    settings_ui::check_updates_quietly();
     if open_settings { settings_ui::open(&app, Section::Overview); }
     let timer = slint::Timer::default();
     let a = app.clone();
@@ -92,6 +125,8 @@ fn tick(app: &Shared) {
     a.hist.push(st.load_pct);
     a.ticks += 1;
     if a.ticks % 30 == 0 { sample_leaks(&mut a); }
+    if a.ticks % 30 == 0 { probe_service(); }
+    let auto_clean = a.ticks % 3 == 0 && auto_tick(&mut a, st.load_pct);
     let lvl = trayicon::level(st.load_pct, a.settings.warn_pct, a.settings.danger_pct);
     let key = (st.load_pct.min(99), lvl, tray::light_taskbar());
     if a.last_icon != Some(key) {
@@ -99,8 +134,53 @@ fn tick(app: &Shared) {
         tray::set_status(trayicon::render(key.0, lvl, tray::icon_size(), key.2), &trayicon::tip(&st));
     }
     drop(a);
+    if auto_clean { start_clean(app); }
     popup::refresh(app);
     settings_ui::refresh(app);
+}
+
+/// Раз в ~6 с. Игра на весь экран — пауза (себе и службе, раз в 30 с). Без службы — свой планировщик; true — пора чистить.
+fn auto_tick(a: &mut App, load_pct: u8) -> bool {
+    let now = now_s();
+    let full = a.settings.pause_in_fullscreen && fullscreen::foreground_is_fullscreen();
+    if full != a.was_fullscreen {
+        a.was_fullscreen = full;
+        applog::log(if full { "пауза: приложение на весь экран" } else { "пауза снята" });
+    }
+    if full {
+        a.sched.pause_ping(now);
+        if a.svc_up && a.last_pause_sent.is_none_or(|t| now.saturating_sub(t) >= 30) {
+            a.last_pause_sent = Some(now);
+            std::thread::spawn(|| { if let Ok(mut c) = Conn::open(TIMEOUT) { let _ = c.call(Request::Pause); } });
+        }
+    }
+    if a.svc_up || a.busy { return false; }
+    match a.sched.due(now, load_pct) {
+        Some(why) => { applog::log(&format!("автоочистка: {why:?}")); true }
+        None => false,
+    }
+}
+
+/// Служба отвечает? В фоне, итог — в `App.svc_up`.
+fn probe_service() {
+    std::thread::spawn(|| {
+        let up = service_state().0 == 1;
+        let _ = slint::invoke_from_event_loop(move || APP.with(|a| if let Some(a) = a.borrow().as_ref() { a.borrow_mut().svc_up = up; }));
+    });
+}
+
+/// «Установить в «Пуск»»: копия в профиль, ярлыки; запустить её и уйти.
+pub fn install_to_start() {
+    match install::install() {
+        Ok(exe) => {
+            tray::release();
+            match install::launch(&exe, install::SETTINGS_ARG) {
+                Ok(()) => tray::exit_now(),
+                Err(e) => tray::toast("RustyRAM", &format!("Установлено, но не запустилось: {e}")),
+            }
+        }
+        Err(e) => tray::toast("Не удалось установить", &e),
+    }
 }
 
 /// Раз в минуту: кто из своих программ растёт уже час — уведомить один раз и пометить в «Процессах».
@@ -124,9 +204,10 @@ fn on_cmd(app: &Shared, cmd: TrayCmd) {
     match cmd {
         TrayCmd::Popup => popup::toggle(app),
         TrayCmd::Settings => open_settings(app),
+        TrayCmd::Install => install_to_start(),
+        TrayCmd::CheckUpdates => { settings_ui::open(app, Section::About); settings_ui::check_updates(); }
         TrayCmd::Clean | TrayCmd::Hotkey => start_clean(app),
         TrayCmd::Quit => tray::exit_now(),
-        _ => {}
     }
 }
 

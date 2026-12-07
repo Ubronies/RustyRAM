@@ -29,6 +29,7 @@ thread_local! {
     static CAN_INSTALL: Cell<bool> = const { Cell::new(false) };
     static ICON: Cell<HICON> = const { Cell::new(null_mut()) };
     static TIP: RefCell<String> = const { RefCell::new(String::new()) };
+    static MUTEX: Cell<windows_sys::Win32::Foundation::HANDLE> = const { Cell::new(null_mut()) };
 }
 
 fn put(dst: &mut [u16], s: &str) {
@@ -48,7 +49,7 @@ pub fn single() -> bool {
     // SAFETY: имя — строка с NUL; мьютекс держим до конца процесса
     unsafe {
         let m = CreateMutexW(null(), 0, wide(r"Local\RustyRAM.single").as_ptr());
-        if m.is_null() || GetLastError() != ERROR_ALREADY_EXISTS { return true; }
+        if m.is_null() || GetLastError() != ERROR_ALREADY_EXISTS { MUTEX.with(|c| c.set(m)); return true; }
         CloseHandle(m);
         let h = FindWindowW(wide(CLASS).as_ptr(), null());
         if !h.is_null() {
@@ -57,6 +58,13 @@ pub fn single() -> bool {
         }
         false
     }
+}
+
+/// Отпустить «я уже запущена» перед стартом новой копии (после обновления или установки).
+pub fn release() {
+    let m = MUTEX.with(|c| c.replace(null_mut()));
+    // SAFETY: свой хэндл, закрываем один раз
+    if !m.is_null() { unsafe { CloseHandle(m) }; }
 }
 
 /// Попросить запущенную копию выйти (для `--uninstall`).

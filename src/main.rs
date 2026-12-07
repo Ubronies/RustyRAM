@@ -4,6 +4,7 @@
 slint::include_modules!();
 
 mod app;
+mod install;
 mod popup;
 mod settings_ui;
 mod tray;
@@ -44,7 +45,7 @@ fn main() {
         Mode::RestartService => done("перезапуск службы", install::restart_service()),
         Mode::Tray => app::run(false),
         Mode::Settings => app::run(true),
-        Mode::Uninstall => {}
+        Mode::Uninstall => crate::install::uninstall(),
     }
 }
 
