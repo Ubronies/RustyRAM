@@ -203,4 +203,15 @@ mod digest_tests {
             {{"browser_download_url":"https://github.com/{REPO}/releases/download/v0.2.0/RustyRAM.exe","digest":"sha256:ab"}}]}}"#);
         assert_eq!(parse_release(&j).unwrap().digest.as_deref(), Some("sha256:ab"));
     }
+
+    /// С опубликованным релизом: `cargo test -- --ignored live_release_downloads`. Тот же путь, что у кнопки «Обновить».
+    #[test]
+    #[ignore]
+    fn live_release_downloads() {
+        let r = latest().unwrap().expect("есть релиз");
+        let (url, digest) = (r.exe_url.expect("есть exe"), r.digest.expect("есть digest"));
+        let bytes = https_get(&url, |_, _| {}).unwrap();
+        verify(&bytes, &digest).unwrap();
+        println!("v{}: {} байт, {digest}", r.version, bytes.len());
+    }
 }
