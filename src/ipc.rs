@@ -1,0 +1,92 @@
+//! Протокол между программой в трее и службой: по одной JSON-строке на запрос и ответ.
+use crate::settings::{Areas, ServiceConfig};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+pub const PROTO: u32 = 1;
+pub const PIPE: &str = r"\\.\pipe\RustyRAM";
+/// Больше — не наше сообщение.
+pub const MAX_MSG: usize = 64 * 1024;
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "t")]
+pub enum Request {
+    Hello { proto: u32, version: String },
+    Status,
+    Clean { areas: Areas },
+    /// у пользователя полноэкранная игра/видео
+    Pause,
+    GetConfig,
+    SetConfig { cfg: ServiceConfig },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "t")]
+pub enum Response {
+    Hello { proto: u32, version: String, is_admin: bool },
+    Status { paused: bool, last_clean_s: Option<u64>, freed_total_mb: u64 },
+    Cleaned { freed: u64, failed: Vec<String> },
+    Config { cfg: ServiceConfig },
+    Ok,
+    Denied { why: String },
+    Error { why: String },
+}
+
+/// JSON и `\n`.
+pub fn encode<T: Serialize>(v: &T) -> Vec<u8> {
+    let mut b = serde_json::to_vec(v).expect("наши типы всегда сериализуются");
+    b.push(b'\n');
+    b
+}
+
+pub fn decode<T: DeserializeOwned>(b: &[u8]) -> Result<T, String> {
+    if b.len() > MAX_MSG { return Err("слишком длинное сообщение".into()); }
+    serde_json::from_slice(b.trim_ascii()).map_err(|e| e.to_string())
+}
+
+/// Понимаем текущую версию протокола и предыдущую.
+pub fn proto_ok(p: u32) -> bool { p >= 1 && (p == PROTO || p + 1 == PROTO) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_all_variants() {
+        let reqs = [
+            Request::Hello { proto: PROTO, version: "0.1.0".into() }, Request::Status, Request::Clean { areas: Areas::deep() },
+            Request::Pause, Request::GetConfig, Request::SetConfig { cfg: ServiceConfig::default() },
+        ];
+        for r in reqs {
+            let b = encode(&r);
+            assert_eq!(b.last(), Some(&b'\n'));
+            assert_eq!(decode::<Request>(&b).unwrap(), r);
+        }
+        let resps = [
+            Response::Hello { proto: 1, version: "0.1.0".into(), is_admin: true },
+            Response::Status { paused: false, last_clean_s: Some(5), freed_total_mb: 7 },
+            Response::Cleaned { freed: 1, failed: vec!["Кэш реестра".into()] },
+            Response::Config { cfg: ServiceConfig::default() }, Response::Ok,
+            Response::Denied { why: "нет".into() }, Response::Error { why: "x".into() },
+        ];
+        for r in resps { assert_eq!(decode::<Response>(&encode(&r)).unwrap(), r); }
+    }
+
+    #[test]
+    fn rejects_unknown_proto() {
+        assert!(proto_ok(1));
+        assert!(!proto_ok(2));
+        assert!(!proto_ok(0));
+    }
+
+    #[test]
+    fn oversized_rejected() {
+        let big = vec![b' '; MAX_MSG + 1];
+        assert!(decode::<Request>(&big).is_err());
+    }
+
+    #[test]
+    fn garbage_is_error() {
+        assert!(decode::<Request>(b"{\"t\":\"RmRf\"}\n").is_err());
+        assert!(decode::<Request>(b"\xff\xfe").is_err());
+    }
+}
