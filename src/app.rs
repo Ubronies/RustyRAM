@@ -229,7 +229,10 @@ pub fn run(open_settings: bool, after: bool) {
     tray::set_can_install(!install::is_installed() && !install::is_dev_build());
     if let Ok(exe) = std::env::current_exe() { rustyram::update::cleanup(&exe); }
     // автозапуск мог остаться на старом пути (установка в профиле до 0.1.7)
-    if install::is_installed() && app.borrow().settings.autostart { let _ = rustyram::winsys::set_autostart(true); }
+    if install::is_installed() {
+        if app.borrow().settings.autostart { let _ = rustyram::winsys::set_autostart(true); }
+        install::cleanup_legacy();
+    }
     app.borrow_mut().apply_auto();
     let err = apply_hotkey(&app);
     if !err.is_empty() { applog::log(&format!("горячая клавиша: {err}")); }

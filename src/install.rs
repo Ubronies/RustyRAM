@@ -204,7 +204,8 @@ fn register_uninstall() {
 }
 
 /// Убрать установку до 0.1.7 из профиля: ярлыки, запись в «Приложениях», папку. Права не нужны.
-fn cleanup_legacy() {
+/// Зовётся и при каждом старте установленной копии: дочищает, если в прошлый раз папка была занята.
+pub fn cleanup_legacy() {
     let _ = std::fs::remove_file(legacy_rusty_inc().join("RustyRAM.lnk"));
     let _ = std::fs::remove_file(legacy_rusty_inc().join("Удалить RustyRAM.lnk"));
     let _ = std::fs::remove_dir(legacy_rusty_inc()); // только если там больше нет моих программ
@@ -215,8 +216,10 @@ fn cleanup_legacy() {
     if std::env::current_exe().is_ok_and(|e| e.starts_with(&dir)) { remove_dir_later(&dir) } else { let _ = std::fs::remove_dir_all(&dir); }
 }
 
+/// Рабочая папка — папка exe: унаследованная от старой копии держала бы её папку, и та не удалилась бы.
 pub fn launch(exe: &Path, arg: &str) -> Result<(), String> {
     let mut c = Command::new(exe);
+    if let Some(dir) = exe.parent() { c.current_dir(dir); }
     if !arg.is_empty() { c.arg(arg); }
     c.spawn().map(drop).map_err(|e| e.to_string())
 }
