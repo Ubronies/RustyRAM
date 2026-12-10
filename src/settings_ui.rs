@@ -16,15 +16,13 @@ pub enum Section { Overview, Processes, Cleaning, Auto, Service, About }
 
 /// Области очистки по уровням: ключ, название, что это и чем грозит, уровень
 /// (0 — безопасно, 1 — заметно, 2 — будут тормоза: только вручную, автоочистка их не трогает).
-const AREAS: [(&str, &str, &str, i32); 8] = [
-    ("own_ws", "Ваши программы", "Убрать из ОЗУ то, чем ваши программы сейчас не пользуются; нужное они подтянут сами. Работает без прав администратора.", 0),
+const AREAS: [(&str, &str, &str, i32); 6] = [
     ("standby_low", "Список ожидания с низким приоритетом", "Самая малоценная часть кэша Windows. Сброс почти не замедляет работу.", 0),
     ("registry", "Кэш реестра", "Сжать данные реестра в памяти. Незаметно.", 0),
     ("combine", "Объединение одинаковых страниц", "Хранить одинаковые страницы памяти одной копией. Сама очистка — несколько секунд, после неё незаметно.", 0),
-    ("all_ws", "Все программы", "То же для программ других пользователей и служб Windows. Свёрнутые программы при возврате могут на секунду подтормозить.", 1),
-    ("file_cache", "Системный файловый кэш", "Недавно открытые файлы. После сброса первые открытия файлов будут медленнее.", 1),
-    ("standby", "Список ожидания", "Весь кэш недавних программ и файлов. «Свободно» станет много, но всё будет грузиться с диска заново — компьютер заметно тормозит.", 2),
-    ("modified", "Изменённые страницы", "Принудительно дописать на диск всё, что ждёт записи. Нагружает диск; на HDD система может подвиснуть.", 2),
+    ("file_cache", "Системный файловый кэш", "Недавно открытые файлы переходят в кэш Windows и остаются под рукой. Почти незаметно.", 0),
+    ("own_ws", "Ваши программы", "Выгрузить из ОЗУ всё, чем ваши программы сейчас не пользуются. Свёрнутые программы при возврате на миг подтормаживают. Работает без прав администратора.", 1),
+    ("all_ws", "Все программы", "То же для всех программ и служб компьютера сразу. Потом подтормаживает всё, что открыто.", 2),
 ];
 
 /// Выпадающие списки автоочистки: порог (%), пауза между очистками (мин), таймер (мин); 0 — «выкл».
@@ -85,8 +83,8 @@ fn pick_value(a: Auto, which: usize, index: i32) -> u32 {
 
 fn slot<'a>(a: &'a mut Areas, key: &str) -> &'a mut bool {
     match key {
-        "own_ws" => &mut a.own_ws, "all_ws" => &mut a.all_ws, "file_cache" => &mut a.file_cache, "modified" => &mut a.modified,
-        "standby" => &mut a.standby, "standby_low" => &mut a.standby_low, "registry" => &mut a.registry, _ => &mut a.combine,
+        "own_ws" => &mut a.own_ws, "all_ws" => &mut a.all_ws, "file_cache" => &mut a.file_cache,
+        "standby_low" => &mut a.standby_low, "registry" => &mut a.registry, _ => &mut a.combine,
     }
 }
 
@@ -115,8 +113,8 @@ thread_local! {
     static WIN: RefCell<Option<SettingsWindow>> = const { RefCell::new(None) };
     /// Служба: (состояние, служба считает нас админом) — как в поп-апе.
     static SVC: std::cell::Cell<(i32, bool)> = const { std::cell::Cell::new((0, false)) };
-    /// автоочистка службы, как её прислала служба и поменял администратор
-    static SVC_AUTO: std::cell::Cell<Auto> = std::cell::Cell::new(Auto::default());
+    /// настройки службы, как их прислала служба и поменял администратор (области не меняем — только автоочистку)
+    static SVC_CFG: std::cell::Cell<ServiceConfig> = std::cell::Cell::new(ServiceConfig::default());
     /// найденное обновление: с exe и SHA-256 из GitHub — иначе не предлагаем
     static PENDING: RefCell<Option<update::Release>> = const { RefCell::new(None) };
     static UPDATE_STATUS: RefCell<String> = const { RefCell::new(String::new()) };
@@ -209,13 +207,12 @@ fn wire(app: &Shared, w: &SettingsWindow) {
         }
     }));
     cfg.on_hotkey_clear(|| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { set_hotkey(a, String::new()) }));
-    cfg.on_svc_changed(send_service_config);
     cfg.on_svc_pick(|which, i| {
         let Some(w) = win() else { return };
-        let auto = SVC_AUTO.with(std::cell::Cell::get);
-        SVC_AUTO.with(|c| c.set(picked(auto, which as usize, pick_value(auto, which as usize, i))));
-        let c = w.global::<Cfg>();
-        c.set_svc_picks(picks(SVC_AUTO.with(std::cell::Cell::get)));
+        let mut sc = SVC_CFG.with(std::cell::Cell::get);
+        sc.auto = picked(sc.auto, which as usize, pick_value(sc.auto, which as usize, i));
+        SVC_CFG.with(|c| c.set(sc));
+        w.global::<Cfg>().set_svc_picks(picks(sc.auto));
         send_service_config();
     });
     cfg.on_install(|| elevated("--install-service"));
@@ -350,9 +347,8 @@ fn check_service() {
             let c = w.global::<Cfg>();
             c.set_svc_cfg_loaded(cfg.is_some());
             if let Some(cfg) = cfg {
-                SVC_AUTO.with(|c| c.set(cfg.auto));
+                SVC_CFG.with(|c| c.set(cfg));
                 c.set_svc_picks(picks(cfg.auto));
-                c.set_svc_preset(preset_index(&cfg.areas));
             }
             app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { fill(a, &w) });
         });
@@ -361,12 +357,7 @@ fn check_service() {
 
 /// Администратор поменял настройки службы — отправить ей (в фоне), ответ — строкой.
 fn send_service_config() {
-    let Some(w) = win() else { return };
-    let c = w.global::<Cfg>();
-    let cfg = ServiceConfig {
-        areas: if c.get_svc_preset() == 1 { Areas::deep() } else { Areas::quick() },
-        auto: SVC_AUTO.with(std::cell::Cell::get),
-    };
+    let cfg = SVC_CFG.with(std::cell::Cell::get);
     std::thread::spawn(move || {
         let r = Conn::open(TIMEOUT).map_err(|e| format!("{e:?}")).and_then(|mut c| c.call(Request::SetConfig { cfg }).map_err(|e| format!("{e:?}")));
         let note = match r {
@@ -451,16 +442,25 @@ pub fn check_updates_quietly() {
     });
 }
 
-/// «Обновить до …»: скачать, сверить SHA-256, подменить exe, запустить новую копию и уйти.
+/// «Обновить до …». Установленная копия: обновляет сама себя через UAC (`--update`) — в Program Files
+/// программа с обычными правами не пишет. Неустановленная (dist, скачанная): скачать, сверить SHA-256, подменить exe.
+/// Потом — запустить новую копию и уйти.
 fn apply_update() {
     let Some(rel) = PENDING.with(|p| p.borrow().clone()) else { return };
     set_update("Скачиваю обновление…".into(), true);
     std::thread::spawn(move || {
         let r = (|| -> Result<std::path::PathBuf, String> {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            if crate::install::is_installed() {
+                return match winsys::run_elevated(&exe, crate::install::UPDATE_ARG) {
+                    Some(0) => Ok(exe),
+                    None => Err("нужны права администратора, а в окне UAC отказались".into()),
+                    Some(_) => Err("подробности — в журнале службы".into()),
+                };
+            }
             let (url, digest) = (rel.exe_url.ok_or("нет exe")?, rel.digest.ok_or("нет SHA-256")?);
             let bytes = update::https_get(&url, |_, _| {})?;
             update::verify(&bytes, &digest)?;
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             update::swap_in(&exe, &bytes)?;
             Ok(exe)
         })();
@@ -499,7 +499,7 @@ mod tests {
                 ProcItem { pid: 1, name: "firefox".into(), mb: "2 345 МБ".into(), ws: "1 120 МБ".into(), swap: "1 225 МБ".into(), leak: true, badge: "".into(), badge_ok: true },
                 ProcItem { pid: 2, name: "Telegram".into(), mb: "812 МБ".into(), ws: "96 МБ".into(), swap: "716 МБ".into(), leak: false, badge: "−640 МБ".into(), badge_ok: true },
             ])));
-            c.set_areas(area_model(Areas { standby: true, ..Areas::deep() }, true, true));
+            c.set_areas(area_model(Areas { all_ws: true, ..Areas::deep() }, true, true));
             c.set_picks(picks(Auto::default()));
             c.set_hotkey("Ctrl+F1".into());
             c.set_last_freed("2,4 ГБ".into()); c.set_last_ago("только что".into());
@@ -540,7 +540,7 @@ mod tests {
         let a = Areas::deep();
         let find = |rows: &[Row], k: &str| rows.iter().find(|r| r.key == k).cloned().unwrap();
         let no_svc = area_rows(a, false, true);
-        assert_eq!(no_svc.len(), 8);
+        assert_eq!(no_svc.len(), 6);
         let st = find(&no_svc, "all_ws");
         assert!(st.locked && !st.checked && st.hint.starts_with("Нужна служба"), "недоступное — с замком и без галочки");
         assert!(!find(&no_svc, "own_ws").locked && find(&no_svc, "own_ws").checked);
@@ -549,7 +549,7 @@ mod tests {
         assert!(find(&user, "all_ws").locked);
         let admin = area_rows(Areas::quick(), true, true);
         assert_eq!(admin.len(), AREAS.len());
-        assert_eq!(find(&admin, "standby"), Row { key: "standby", checked: false, locked: false, hint: "" });
+        assert_eq!(find(&admin, "all_ws"), Row { key: "all_ws", checked: false, locked: false, hint: "" });
         // уровни: быстрая — только зелёные, глубокая — без красных
         for (key, .., tier) in AREAS {
             let mut q = Areas::quick();

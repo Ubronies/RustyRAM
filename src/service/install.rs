@@ -1,5 +1,6 @@
 //! Установка службы: exe — в Program Files (туда пишут только админы, иначе любой подменил бы
 //! exe службы и получил SYSTEM), служба LocalSystem с автозапуском, папка настроек с закрытым DACL.
+//! С 0.1.7 там же стоит и сама программа: служба и значок в трее — один exe.
 use crate::winsys::wide;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -181,7 +182,8 @@ pub fn install_service() -> Result<(), String> {
     start(&svc)
 }
 
-/// Остановить и удалить службу; настройки в ProgramData остаются.
+/// Остановить и удалить службу. Exe остаётся: с 0.1.7 в той же папке живёт сама программа.
+/// Настройки в ProgramData тоже остаются.
 pub fn uninstall_service() -> Result<(), String> {
     let m = scm()?;
     if let Some(s) = open(&m) {
@@ -189,29 +191,46 @@ pub fn uninstall_service() -> Result<(), String> {
         // SAFETY: хэндл службы с DELETE
         if unsafe { DeleteService(s.0) } == 0 { return Err(last_err("служба не удалилась")); }
     }
+    Ok(())
+}
+
+/// Удаление программы целиком: папка в Program Files (служба уже удалена).
+pub fn remove_program_files() -> Result<(), String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     remove_service_files(&service_dir(), &me);
     Ok(())
 }
 
-/// Убрать папку службы в Program Files. Запущены из неё («Удалить службу» зовёт exe службы) —
-/// свой exe не удалить, пока работает: cmd подождёт ~2 с, пока мы выйдем. Иначе — сразу,
-/// с повторами: остановленная служба отпускает exe не мгновенно.
-fn remove_service_files(dir: &Path, me: &Path) {
+/// Убрать папку после выхода всех, кто запущен из неё: cmd раз в секунду пробует удалить её, до 30 раз.
+pub fn remove_dir_later(dir: &Path) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    if me.starts_with(dir) {
-        let _ = std::process::Command::new("cmd").raw_arg(format!("/c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"", dir.display()))
-            .current_dir(std::env::temp_dir()).creation_flags(CREATE_NO_WINDOW).spawn();
-        return;
-    }
+    let d = dir.display();
+    let _ = std::process::Command::new("cmd")
+        .raw_arg(format!("/c for /l %i in (1,1,30) do @(ping -n 2 127.0.0.1 >nul & if exist \"{d}\" rmdir /s /q \"{d}\")"))
+        .current_dir(std::env::temp_dir()).creation_flags(CREATE_NO_WINDOW).spawn();
+}
+
+/// Убрать папку программы в Program Files. Запущены из неё — свой exe не удалить, пока работает:
+/// удалит cmd после нашего выхода. Иначе — сразу, с повторами: остановленная служба отпускает exe не мгновенно.
+fn remove_service_files(dir: &Path, me: &Path) {
+    if me.starts_with(dir) { return remove_dir_later(dir); }
     for _ in 0..20 {
         if std::fs::remove_dir_all(dir).is_ok() || !dir.exists() { return; }
         std::thread::sleep(Duration::from_millis(250));
     }
 }
 
-/// Перезапуск после самообновления (запускается службой отдельным процессом).
+/// Новый exe на месте: служба работала — перезапустить, чтобы она шла уже из него.
+pub fn restart_if_running() -> Result<(), String> {
+    let m = scm()?;
+    match open(&m) {
+        Some(s) if state(&s) == SERVICE_RUNNING => { stop(&s); start(&s) }
+        _ => Ok(()),
+    }
+}
+
+/// «Запустить службу» из настроек.
 pub fn restart_service() -> Result<(), String> {
     let m = scm()?;
     let s = open(&m).ok_or("службы нет")?;

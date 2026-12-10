@@ -1,4 +1,4 @@
-//! Служба для SCM: регистрация, цикл автоочистки, канал, самообновление раз в сутки.
+//! Служба для SCM: регистрация, цикл автоочистки, канал. Обновляется вместе с программой (через UAC).
 use super::server::{State, clean_shared, listen, now_s};
 use crate::settings::ServiceConfig;
 use crate::winsys::wide;

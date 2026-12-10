@@ -1,5 +1,5 @@
 # Dev loop: build release, put it into dist\RustyRAM.exe and start it through Explorer.
-# The new copy closes the running one, installs itself over %LOCALAPPDATA%\Programs\RustyRAM
+# The new copy closes the running one, asks UAC and installs itself into Program Files\RustyRAM
 # (shortcuts, Apps entry) and restarts from there - nothing to do by hand.
 # Explorer, not Start-Process: from Claude Desktop (MSIX) a direct start would write AppData
 # into the package sandbox; Explorer starts it as a normal user process.

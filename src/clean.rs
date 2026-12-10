@@ -63,9 +63,7 @@ pub fn system(areas: Areas) -> Report {
         let mut c = FileCacheInfo { min_ws: usize::MAX, max_ws: usize::MAX, ..Default::default() };
         nt_set(SYSTEM_FILE_CACHE_INFORMATION_EX, (&mut c as *mut FileCacheInfo).cast(), size_of::<FileCacheInfo>() as u32)
     });
-    run(areas.modified, "Список изменённых страниц", &|| memory_list(3));
-    run(areas.standby, "Список ожидания", &|| memory_list(4));
-    run(areas.standby_low && !areas.standby, "Список ожидания (низкий приоритет)", &|| memory_list(5));
+    run(areas.standby_low, "Список ожидания (низкий приоритет)", &|| memory_list(5));
     run(areas.registry, "Кэш реестра", &|| nt_set(SYSTEM_REGISTRY_RECONCILIATION_INFORMATION, std::ptr::null_mut(), 0));
     run(areas.combine, "Объединение одинаковых страниц", &|| {
         let mut c = CombineInfo::default();
@@ -92,7 +90,8 @@ struct FileCacheInfo {
 #[derive(Default)]
 struct CombineInfo { handle: usize, pages_combined: usize, flags: u32 }
 
-/// SYSTEM_MEMORY_LIST_COMMAND: 2 — EmptyWorkingSets, 3 — FlushModifiedList, 4 — PurgeStandbyList, 5 — PurgeLowPriorityStandbyList.
+/// SYSTEM_MEMORY_LIST_COMMAND: 2 — EmptyWorkingSets, 5 — PurgeLowPriorityStandbyList.
+/// 3 (FlushModifiedList) и 4 (PurgeStandbyList) не используем: после них компьютер тормозит.
 fn memory_list(cmd: u32) -> bool {
     let mut c = cmd;
     nt_set(SYSTEM_MEMORY_LIST_INFORMATION, (&mut c as *mut u32).cast(), 4)
@@ -173,7 +172,8 @@ mod tests {
 
     #[test]
     fn trim_pid_reports_freed() {
-        let junk = vec![1u8; 64 << 20]; // 64 МБ в рабочем наборе
+        // 64 МБ в рабочем наборе; black_box — иначе release-сборка выбросит неиспользуемый буфер
+        let junk = std::hint::black_box(vec![1u8; 64 << 20]);
         let freed = trim_pid(std::process::id()).expect("себя поджать можно");
         assert!(freed >= 32 << 20, "освобождено {freed}");
         drop(junk);
@@ -190,7 +190,7 @@ mod tests {
     #[ignore]
     fn system_needs_privileges() {
         let r = system(Areas::deep());
-        assert!(r.failed.contains(&"Список ожидания"), "{r:?}");
+        assert!(r.failed.contains(&"Список ожидания (низкий приоритет)"), "{r:?}");
     }
 
     /// Из админской консоли: `cargo test -- --ignored system_deep_as_admin`

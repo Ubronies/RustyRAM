@@ -65,10 +65,8 @@ export global Cfg {
     in property <bool> svc-cfg-loaded;
     in property <[Pick]> svc-picks;
     callback svc-pick(int, int);
-    in-out property <int> svc-preset;
     in property <string> svc-note;
     in property <string> svc-log;
-    callback svc-changed();
     callback install();
     callback uninstall();
     callback start-service();
@@ -321,7 +319,7 @@ component CleaningPage inherits VerticalLayout {
     Card {
         Row {
             title: "Что чистить";
-            hint: "Быстрая — только безопасное. Глубокая — ещё кэш файлов и все программы: освобождает больше, но первые открытия файлов медленнее. Красное — только вручную, в «Своём наборе».";
+            hint: "Быстрая — только безопасное, программы остаются в памяти. Глубокая — ещё выгрузить ваши программы: освобождает больше, но свёрнутые на миг подтормаживают. Красное — только вручную, в «Своём наборе».";
             Segmented {
                 options: ["Быстрая", "Глубокая", "Свой набор"];
                 controlled: true;
@@ -378,7 +376,7 @@ component CleaningPage inherits VerticalLayout {
                         Caption { text: a.text; }
                         if a.locked: Caption { text: a.hint; color: Theme.tertiary; }
                         if a.checked && a.tier == 2: Caption {
-                            text: "Включено: после очистки программы и файлы какое-то время будут открываться медленнее. Автоочистка эту область всё равно не трогает.";
+                            text: "Включено: после очистки всё открытое какое-то время будет подтормаживать. Автоочистка эту область всё равно не трогает.";
                             color: Theme.red;
                         }
                     }
@@ -446,37 +444,32 @@ component AutoPage inherits VerticalLayout {
     }
     if Cfg.svc == 1: Section { text: "Служба — для всего компьютера"; }
     if Cfg.svc == 1: Caption {
-        text: Cfg.admin ? "Служба чистит сама, даже когда никто не вошёл. Пока у кого-то открыта игра на весь экран, она ждёт."
-            : "Эти настройки может менять только администратор.";
+        text: !Cfg.admin ? "Эти настройки может менять только администратор."
+            : "Служба чистит сама быстрой очисткой, даже когда никто не вошёл. Пока у кого-то открыта игра на весь экран, она ждёт.";
+    }
+    if Cfg.svc == 1 && Cfg.admin && !Cfg.elevated: Card {
+        Row {
+            title: "Менять настройки службы — только с правами администратора";
+            hint: "Так никакая программа не поменяет их без вашего ведома.";
+            Button { shield: true; text: "Перезапустить от имени администратора"; clicked => { Cfg.restart-admin(); } }
+        }
     }
     if Cfg.svc == 1 && Cfg.svc-cfg-loaded: Card {
         VerticalLayout {
             Row {
-                title: "Что чистит служба";
-                Segmented {
-                    options: ["Быстрая", "Глубокая", "Свой набор"];
-                    controlled: true;
-                    selected: Cfg.svc-preset;
-                    disabled: [false, false, true];
-                    enabled: Cfg.admin;
-                    changed(i) => { Cfg.svc-preset = i; Cfg.svc-changed(); }
-                }
-            }
-            Sep {}
-            Row {
                 title: "Чистить, когда занято больше";
-                Choice { options: Cfg.svc-picks[0].options; selected: Cfg.svc-picks[0].index; enabled: Cfg.admin; chosen(i) => { Cfg.svc-pick(0, i); } }
+                Choice { options: Cfg.svc-picks[0].options; selected: Cfg.svc-picks[0].index; enabled: Cfg.admin && Cfg.elevated; chosen(i) => { Cfg.svc-pick(0, i); } }
             }
             Sep {}
             Row {
                 title: "Но не чаще, чем раз в";
                 indent: 20px;
-                Choice { options: Cfg.svc-picks[1].options; selected: Cfg.svc-picks[1].index; enabled: Cfg.admin && Cfg.svc-picks[0].index != 0; chosen(i) => { Cfg.svc-pick(1, i); } }
+                Choice { options: Cfg.svc-picks[1].options; selected: Cfg.svc-picks[1].index; enabled: Cfg.admin && Cfg.elevated && Cfg.svc-picks[0].index != 0; chosen(i) => { Cfg.svc-pick(1, i); } }
             }
             Sep {}
             Row {
                 title: "И по таймеру каждые";
-                Choice { options: Cfg.svc-picks[2].options; selected: Cfg.svc-picks[2].index; enabled: Cfg.admin; chosen(i) => { Cfg.svc-pick(2, i); } }
+                Choice { options: Cfg.svc-picks[2].options; selected: Cfg.svc-picks[2].index; enabled: Cfg.admin && Cfg.elevated; chosen(i) => { Cfg.svc-pick(2, i); } }
             }
         }
     }
@@ -623,7 +616,7 @@ component AboutPage inherits VerticalLayout {
             if Cfg.can-install: Sep {}
             if Cfg.can-install: Row {
                 title: "Установить в «Пуск»";
-                hint: "Скопировать программу к себе и добавить в меню «Пуск». Права администратора не нужны.";
+                hint: "Поставить программу в Program Files и добавить в меню «Пуск». Понадобятся права администратора.";
                 Button { text: "Установить"; clicked => { Cfg.install-start(); } }
             }
             Sep {}

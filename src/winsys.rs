@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::ptr::null_mut;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Registry::*;
-use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_RoamingAppData, SHGetKnownFolderPath};
+use windows_sys::Win32::UI::Shell::{FOLDERID_CommonPrograms, FOLDERID_LocalAppData, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_RoamingAppData, SHGetKnownFolderPath};
 use windows_sys::core::GUID;
 
 /// Строка для WinAPI: UTF-16 с нулём на конце.
@@ -28,6 +28,8 @@ fn known_folder(id: &GUID) -> PathBuf {
 pub fn known_folder_local_appdata() -> PathBuf { known_folder(&FOLDERID_LocalAppData) }
 pub fn known_folder_program_data() -> PathBuf { known_folder(&FOLDERID_ProgramData) }
 pub fn known_folder_program_files() -> PathBuf { known_folder(&FOLDERID_ProgramFiles) }
+/// «Пуск → Программы» для всех пользователей (писать — только администратору).
+pub fn known_folder_common_programs() -> PathBuf { known_folder(&FOLDERID_CommonPrograms) }
 /// %APPDATA% от самой Windows: переменная окружения у процесса бывает странной (MSIX-песочница).
 pub fn known_folder_roaming_appdata() -> PathBuf { known_folder(&FOLDERID_RoamingAppData) }
 
@@ -137,7 +139,7 @@ pub fn is_elevated() -> bool {
 /// Пользователь — администратор этого компьютера (может получить права через UAC без чужого пароля).
 pub fn in_admin_group() -> bool {
     // SAFETY: токен открыт with_own_token с TOKEN_QUERY
-    with_own_token(|t| unsafe { crate::service::server::token_is_admin(t) }).unwrap_or(false)
+    with_own_token(|t| unsafe { crate::service::server::token_is_admin(t) }.admin).unwrap_or(false)
 }
 
 /// Щит UAC из самой Windows (тот, что на кнопках «нужны права администратора»): (сторона, RGBA).

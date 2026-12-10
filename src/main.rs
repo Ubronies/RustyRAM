@@ -12,7 +12,7 @@ mod tray;
 mod test_ui;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Mode { Tray, Service, InstallService, UninstallService, RestartService, AdminTask(bool), Settings, Uninstall }
+enum Mode { Tray, Service, InstallService, UninstallService, RestartService, AdminTask(bool), Settings, Uninstall, Install, Update, UninstallSystem }
 
 /// Первый аргумент выбирает роль; неизвестное — обычный запуск в трее.
 fn mode(args: &[String]) -> Mode {
@@ -24,6 +24,9 @@ fn mode(args: &[String]) -> Mode {
         Some("--admin-task") => Mode::AdminTask(args.get(1).map(String::as_str) == Some("on")),
         Some("--settings") => Mode::Settings,
         Some("--uninstall") => Mode::Uninstall,
+        Some("--install") => Mode::Install,
+        Some("--update") => Mode::Update,
+        Some("--uninstall-system") => Mode::UninstallSystem,
         _ => Mode::Tray,
     }
 }
@@ -48,8 +51,12 @@ fn main() {
         Mode::AdminTask(on) => std::process::exit(app::set_admin_task(on).is_err() as i32),
         // --after: нас запустила прошлая копия, которая сейчас выходит, — дождаться её
         Mode::Tray => if !crate::install::take_over() { app::run(false, args.iter().any(|a| a == "--after")) },
-        Mode::Settings => app::run(true, false),
+        // старая версия после самообновления запускает новую с --settings: та тоже должна переехать в Program Files
+        Mode::Settings => if !crate::install::take_over() { app::run(true, false) },
         Mode::Uninstall => crate::install::uninstall(),
+        Mode::Install => done("установка программы", crate::install::install_system()),
+        Mode::Update => done("обновление программы", crate::install::update_system()),
+        Mode::UninstallSystem => done("удаление программы", crate::install::uninstall_system()),
     }
 }
 
@@ -71,6 +78,9 @@ mod tests {
         assert_eq!(m(&["--after"]), Mode::Tray);
         assert_eq!(m(&["--settings"]), Mode::Settings);
         assert_eq!(m(&["--uninstall"]), Mode::Uninstall);
+        assert_eq!(m(&["--install"]), Mode::Install);
+        assert_eq!(m(&["--update"]), Mode::Update);
+        assert_eq!(m(&["--uninstall-system"]), Mode::UninstallSystem);
         assert_eq!(m(&["--junk"]), Mode::Tray);
     }
 }

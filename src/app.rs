@@ -92,7 +92,7 @@ fn app_settings() -> Settings { APP.with(|a| a.borrow().as_ref().map(|a| a.borro
 
 /// Создать или удалить задачу «без UAC» (`--admin-task on|off`, уже с правами).
 pub fn set_admin_task(on: bool) -> Result<(), String> {
-    let r = if on { std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| rustyram::admintask::create(&exe)) } else { rustyram::admintask::delete() };
+    let r = if on { rustyram::admintask::create() } else { rustyram::admintask::delete() };
     if let Err(e) = &r { applog::log(&format!("задача «без UAC»: {e}")); }
     r
 }
@@ -228,7 +228,8 @@ pub fn run(open_settings: bool, after: bool) {
     tray::install(move |cmd| on_cmd(&a, cmd));
     tray::set_can_install(!install::is_installed() && !install::is_dev_build());
     if let Ok(exe) = std::env::current_exe() { rustyram::update::cleanup(&exe); }
-    if install::is_installed() { install::refresh_icons_if_updated(); }
+    // автозапуск мог остаться на старом пути (установка в профиле до 0.1.7)
+    if install::is_installed() && app.borrow().settings.autostart { let _ = rustyram::winsys::set_autostart(true); }
     app.borrow_mut().apply_auto();
     let err = apply_hotkey(&app);
     if !err.is_empty() { applog::log(&format!("горячая клавиша: {err}")); }
@@ -319,14 +320,14 @@ pub fn update_service() {
     });
 }
 
-/// «Установить в «Пуск»»: копия в профиль, ярлыки; запустить её и уйти.
+/// «Установить в «Пуск»»: через UAC в Program Files, ярлыки; запустить копию оттуда и уйти.
 pub fn install_to_start() {
     use std::sync::atomic::{AtomicBool, Ordering};
     static BUSY: AtomicBool = AtomicBool::new(false);
     if BUSY.swap(true, Ordering::SeqCst) { return; } // второй щелчок, пока ставится
-    // копирование и ярлыки через PowerShell — секунды; трей и окна не должны замирать
+    // UAC, копирование и ярлыки через PowerShell — секунды; трей и окна не должны замирать
     std::thread::spawn(|| {
-        let r = install::install();
+        let r = install::install_elevated();
         let _ = slint::invoke_from_event_loop(move || {
             BUSY.store(false, Ordering::SeqCst);
             match r {

@@ -5,36 +5,43 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// Что чистить. Без службы `all_ws` работает как `own_ws` (чужие процессы недоступны).
+/// Весь список ожидания и изменённые страницы убраны в 0.1.7: после них компьютер тормозит.
+/// Старые поля в файлах и в запросах просто игнорируются.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
 #[serde(default)]
 pub struct Areas {
     pub own_ws: bool,
     pub all_ws: bool,
     pub file_cache: bool,
-    pub modified: bool,
-    pub standby: bool,
     pub standby_low: bool,
     pub registry: bool,
     pub combine: bool,
 }
 
+/// Версия набора областей в файле настроек: до 0.1.7 — 0 (поля не было), с 0.1.7 — 2.
+pub const AREAS_VER: u32 = 2;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Preset { Quick, Deep, Custom }
 
 impl Areas {
-    /// Быстрая — только то, что не замедляет работу после очистки (как маска Mem Reduct по умолчанию без кэша файлов).
-    pub fn quick() -> Areas { Areas { own_ws: true, standby_low: true, registry: true, combine: true, ..Default::default() } }
-    /// Глубокая — ещё чужие программы и кэш файлов: первое открытие файлов заметно медленнее.
-    pub fn deep() -> Areas { Areas { all_ws: true, file_cache: true, ..Areas::quick() } }
-    /// Список ожидания и изменённые страницы: после них всё открывается заново с диска — тормоза.
-    pub fn has_slow(&self) -> bool { self.standby || self.modified }
-    /// Автоочистка «тормозные» области не трогает никогда — их чистят только вручную (как «*» у Mem Reduct).
-    pub fn for_auto(self) -> Areas { Areas { standby: false, modified: false, ..self } }
-    /// Пресеты 0.1.x включали «тормозные» области — переводим на быструю (глубокая — только осознанно).
+    /// Быстрая — только то, что не замедляет работу после очистки: программы из памяти не выгружаются.
+    pub fn quick() -> Areas { Areas { standby_low: true, registry: true, combine: true, file_cache: true, ..Default::default() } }
+    /// Глубокая — ещё выгрузить ваши программы: свёрнутые потом на миг подтормаживают.
+    pub fn deep() -> Areas { Areas { own_ws: true, ..Areas::quick() } }
+    /// Все программы компьютера: после этого подтормаживает всё сразу.
+    pub fn has_slow(&self) -> bool { self.all_ws }
+    /// Автоочистка «тормозное» не трогает никогда — его чистят только вручную (как «*» у Mem Reduct).
+    pub fn for_auto(self) -> Areas { Areas { all_ws: false, ..self } }
+    /// Настройки до 0.1.7: прежние «Быстрая» и «Глубокая» → новая «Быстрая»; свой набор остаётся
+    /// (без удалённых областей — их отбросил разбор файла). Зовётся один раз — по версии в файле.
     fn migrated(self) -> Areas {
-        let old_quick = Areas { own_ws: true, all_ws: true, modified: true, standby_low: true, ..Default::default() };
-        let old_deep = Areas { standby: true, modified: true, ..Areas::deep() };
-        if self == old_quick || self == old_deep { Areas::quick() } else { self }
+        let presets = [
+            Areas { own_ws: true, all_ws: true, standby_low: true, ..Default::default() }, // 0.1.0–0.1.3, «Быстрая»
+            Areas { own_ws: true, standby_low: true, registry: true, combine: true, ..Default::default() }, // 0.1.4–0.1.6, «Быстрая»
+            Areas { own_ws: true, all_ws: true, file_cache: true, standby_low: true, registry: true, combine: true }, // «Глубокая»
+        ];
+        if presets.contains(&self) { Areas::quick() } else { self }
     }
     pub fn preset(&self) -> Preset {
         if *self == Areas::quick() { Preset::Quick } else if *self == Areas::deep() { Preset::Deep } else { Preset::Custom }
@@ -77,6 +84,9 @@ pub struct Settings {
     pub svc_update_declined: String,
     /// запускаться с правами администратора без UAC (через задачу планировщика)
     pub admin_start: bool,
+    /// версия набора областей; нет в файле — 0 (до 0.1.7)
+    #[serde(default)]
+    pub areas_ver: u32,
 }
 
 impl Default for Settings {
@@ -84,6 +94,7 @@ impl Default for Settings {
         Settings {
             areas: Areas::quick(), auto: Auto::default(), warn_pct: 80, danger_pct: 90, hotkey: "Ctrl+F1".into(),
             notify: true, autostart: true, pause_in_fullscreen: true, freed_total_mb: 0, svc_update_declined: String::new(), admin_start: false,
+            areas_ver: AREAS_VER,
         }
     }
 }
@@ -93,11 +104,14 @@ impl Default for Settings {
 pub struct ServiceConfig {
     pub areas: Areas,
     pub auto: Auto,
+    /// как у `Settings::areas_ver`
+    #[serde(default)]
+    pub areas_ver: u32,
 }
 
 /// Служба чистит весь компьютер, в том числе чужие сеансы, — по умолчанию только безопасное.
 impl Default for ServiceConfig {
-    fn default() -> Self { ServiceConfig { areas: Areas::quick(), auto: Auto::default() } }
+    fn default() -> Self { ServiceConfig { areas: Areas::quick(), auto: Auto::default(), areas_ver: AREAS_VER } }
 }
 
 fn load<T: DeserializeOwned + Default>(p: &Path) -> T {
@@ -125,7 +139,7 @@ impl Settings {
     pub fn save_to(&self, p: &Path) -> io::Result<()> { save(self, p) }
     pub fn clamped(mut self) -> Settings {
         self.auto = self.auto.clamped();
-        self.areas = self.areas.migrated();
+        if self.areas_ver < AREAS_VER { self.areas = self.areas.migrated(); self.areas_ver = AREAS_VER; }
         self.warn_pct = self.warn_pct.clamp(10, 99);
         self.danger_pct = self.danger_pct.clamp(self.warn_pct, 99);
         self
@@ -139,7 +153,7 @@ impl ServiceConfig {
     pub fn load_from(p: &Path) -> ServiceConfig { 
         let mut c = load::<ServiceConfig>(p);
         c.auto = c.auto.clamped();
-        c.areas = c.areas.migrated();
+        if c.areas_ver < AREAS_VER { c.areas = c.areas.migrated(); c.areas_ver = AREAS_VER; }
         c
     }
     pub fn save_to(&self, p: &Path) -> io::Result<()> { save(self, p) }
@@ -174,24 +188,25 @@ mod tests {
         assert!(s.notify && s.pause_in_fullscreen && s.autostart);
         assert_eq!(s.svc_update_declined, "");
         assert!(!s.admin_start, "без UAC — только если включили сами");
-        assert_eq!(ServiceConfig::default(), ServiceConfig { areas: Areas::quick(), auto: s.auto }, "служба по умолчанию — быстрая");
+        assert_eq!(ServiceConfig::default(), ServiceConfig { areas: Areas::quick(), auto: s.auto, areas_ver: AREAS_VER }, "служба по умолчанию — быстрая");
     }
 
     #[test]
     fn presets_detected() {
         let q = Areas::quick();
-        assert_eq!(q, Areas { own_ws: true, standby_low: true, registry: true, combine: true, ..Default::default() });
-        assert_eq!(Areas::deep(), Areas { all_ws: true, file_cache: true, ..q });
+        assert_eq!(q, Areas { standby_low: true, registry: true, combine: true, file_cache: true, ..Default::default() });
+        assert!(!q.own_ws && !q.all_ws, "быстрая программы из памяти не выгружает");
+        assert_eq!(Areas::deep(), Areas { own_ws: true, ..q });
         assert_eq!(q.preset(), Preset::Quick);
         assert_eq!(Areas::deep().preset(), Preset::Deep);
-        assert_eq!(Areas { standby: true, ..q }.preset(), Preset::Custom);
+        assert_eq!(Areas { all_ws: true, ..q }.preset(), Preset::Custom);
         assert_eq!(Areas::default().preset(), Preset::Custom);
     }
 
     #[test]
     fn slow_areas_only_by_hand() {
         assert!(!Areas::quick().has_slow() && !Areas::deep().has_slow());
-        let all = Areas { standby: true, modified: true, ..Areas::deep() };
+        let all = Areas { all_ws: true, ..Areas::deep() };
         assert!(all.has_slow());
         assert_eq!(all.for_auto(), Areas::deep());
         assert_eq!(Areas::quick().for_auto(), Areas::quick());
@@ -200,14 +215,31 @@ mod tests {
     #[test]
     fn old_presets_migrate() {
         let (_d, p) = tmp();
-        // 0.1.x: «быстрая» включала изменённые страницы, «глубокая» — всё
+        // 0.1.0–0.1.3: «быстрая» включала изменённые страницы, «глубокая» — всё
         write(&p, r#"{"areas":{"own_ws":true,"all_ws":true,"modified":true,"standby_low":true}}"#).unwrap();
         assert_eq!(Settings::load_from(&p).areas, Areas::quick());
         write(&p, r#"{"areas":{"own_ws":true,"all_ws":true,"file_cache":true,"modified":true,"standby":true,"standby_low":true,"registry":true,"combine":true}}"#).unwrap();
         assert_eq!(Settings::load_from(&p).areas, Areas::quick(), "старая глубокая — на быструю, как у службы");
         assert_eq!(ServiceConfig::load_from(&p).areas, Areas::quick(), "служба со старым пресетом — на быструю");
+        // 0.1.4–0.1.6: «быстрая» выгружала ваши программы
+        write(&p, r#"{"areas":{"own_ws":true,"standby_low":true,"registry":true,"combine":true}}"#).unwrap();
+        assert_eq!(Settings::load_from(&p).areas, Areas::quick());
+        // свой набор остаётся, удалённые области отброшены
         write(&p, r#"{"areas":{"own_ws":true,"standby":true}}"#).unwrap();
-        assert_eq!(Settings::load_from(&p).areas, Areas { own_ws: true, standby: true, ..Default::default() });
+        assert_eq!(Settings::load_from(&p).areas, Areas { own_ws: true, ..Default::default() });
+    }
+
+    /// Миграция — один раз: тот же набор, выбранный уже в 0.1.7, не сбрасывается при каждом запуске.
+    #[test]
+    fn migration_runs_once() {
+        let (_d, p) = tmp();
+        let old = Areas { own_ws: true, standby_low: true, registry: true, combine: true, ..Default::default() };
+        let s = Settings { areas: old, ..Settings::default() };
+        s.save_to(&p).unwrap();
+        assert_eq!(Settings::load_from(&p).areas, old, "выбран в новой версии — остаётся");
+        let c = ServiceConfig { areas: old, ..Default::default() };
+        c.save_to(&p).unwrap();
+        assert_eq!(ServiceConfig::load_from(&p).areas, old);
     }
 
     #[test]
@@ -224,7 +256,7 @@ mod tests {
         let s = Settings { freed_total_mb: 1234, areas: Areas::deep(), ..Settings::default() };
         s.save_to(&p).unwrap();
         assert_eq!(Settings::load_from(&p), s);
-        let c = ServiceConfig { areas: Areas::deep(), auto: Auto { every_min: 0, ..Auto::default() } };
+        let c = ServiceConfig { areas: Areas::deep(), auto: Auto { every_min: 0, ..Auto::default() }, ..Default::default() };
         c.save_to(&p).unwrap();
         assert_eq!(ServiceConfig::load_from(&p), c);
     }

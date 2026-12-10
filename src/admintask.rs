@@ -1,6 +1,8 @@
 //! «Запускать с правами администратора без запроса UAC»: задача планировщика с наивысшими правами.
 //! Создаёт и удаляет её администратор (через UAC один раз), а запускать её может сам пользователь —
 //! так делают многие программы. Обычный запуск RustyRAM просто просит планировщик запустить её.
+//! Задача запускает только копию из Program Files: exe в папке пользователя подменила бы любая
+//! его программа и получила бы права администратора без UAC.
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 
@@ -33,10 +35,15 @@ fn schtasks(args: &[&str]) -> Result<(), String> {
     if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
 }
 
-/// Создать (или заменить) задачу для этого exe и текущего пользователя. Нужны права администратора.
-pub fn create(exe: &std::path::Path) -> Result<(), String> {
+/// Создать (или заменить) задачу для установленной программы и текущего пользователя. Нужны права администратора.
+pub fn create() -> Result<(), String> {
+    use crate::service::install::{data_dir, secure_data_dir, service_exe};
+    let exe = service_exe();
+    if !exe.exists() { return Err("сначала установите RustyRAM".into()); }
     let user = format!("{}\\{}", std::env::var("USERDOMAIN").unwrap_or_default(), std::env::var("USERNAME").map_err(|e| e.to_string())?);
-    let path = std::env::temp_dir().join("RustyRAM-admin-task.xml");
+    // не во временную папку пользователя: оттуда XML успела бы подменить его программа до schtasks
+    secure_data_dir()?;
+    let path = data_dir().join("admin-task.xml");
     // schtasks ждёт XML в UTF-16 с BOM
     let bytes: Vec<u8> = [0xFF, 0xFE].into_iter().chain(xml(&exe.to_string_lossy(), &user).encode_utf16().flat_map(u16::to_le_bytes)).collect();
     std::fs::write(&path, bytes).map_err(|e| e.to_string())?;

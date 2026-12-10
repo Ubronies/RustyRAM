@@ -1,28 +1,38 @@
-//! «Установка» без установщика, как у RustyRDP: exe копируется в %LOCALAPPDATA%\Programs\RustyRAM,
-//! ярлыки — в «Пуск → Rusty Inc» (общая папка моих программ; «Пуск» показывает только один уровень папок,
-//! поэтому «Удалить RustyRAM» лежит рядом, а не в подпапке). Плюс запись в «Параметры → Приложения».
-//! Права администратора не нужны: всё в профиле пользователя и HKCU.
-use rustyram::winsys;
+//! Установка без установщика: exe — в `Program Files\RustyRAM` (туда же, где служба: это один exe),
+//! ярлыки — в общий «Пуск → Rusty Inc» (общая папка моих программ; «Пуск» показывает только один
+//! уровень папок, поэтому «Удалить RustyRAM» лежит рядом). Плюс запись в «Параметры → Приложения» (HKLM).
+//! Писать туда может только администратор: значит, никакая программа пользователя не подменит exe,
+//! который потом запускается с правами (служба, задача «без UAC»). Ставит и обновляет — копия этого же
+//! exe, запущенная через UAC с `--install` / `--update`; программа в трее работает с обычными правами.
+//! До 0.1.7 программа стояла в профиле пользователя — такую установку убираем при переезде.
+use rustyram::service::install::{remove_dir_later, restart_if_running, service_dir, service_exe};
+use rustyram::winsys::{self, wide};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use windows_sys::Win32::System::Registry::{RegDeleteTreeW, RegGetValueW, RegSetKeyValueW, RRF_RT_REG_SZ, HKEY_CURRENT_USER, REG_DWORD, REG_SZ};
+use windows_sys::Win32::System::Registry::{RegDeleteTreeW, RegGetValueW, RegSetKeyValueW, RRF_RT_REG_SZ, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_DWORD, REG_SZ};
 use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO};
 
 pub const UNINSTALL_ARG: &str = "--uninstall";
 /// Новая копия после установки — сразу с окном настроек: видно, что программа на месте.
 pub const SETTINGS_ARG: &str = "--settings";
+/// Режимы, которые запускаются через UAC.
+pub const INSTALL_ARG: &str = "--install";
+pub const UPDATE_ARG: &str = "--update";
+pub const UNINSTALL_SYSTEM_ARG: &str = "--uninstall-system";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\RustyRAM";
 
-use rustyram::winsys::wide;
+pub fn install_dir() -> PathBuf { service_dir() }
+pub fn installed_exe() -> PathBuf { service_exe() }
 
-pub fn install_dir() -> PathBuf { winsys::known_folder_local_appdata().join("Programs").join("RustyRAM") }
-pub fn installed_exe() -> PathBuf { install_dir().join("RustyRAM.exe") }
-
-fn rusty_inc() -> PathBuf { winsys::known_folder_roaming_appdata().join(r"Microsoft\Windows\Start Menu\Programs\Rusty Inc") }
+fn rusty_inc() -> PathBuf { winsys::known_folder_common_programs().join("Rusty Inc") }
 fn shortcut_path() -> PathBuf { rusty_inc().join("RustyRAM.lnk") }
 fn uninstall_shortcut_path() -> PathBuf { rusty_inc().join("Удалить RustyRAM.lnk") }
+
+/// Установка до 0.1.7: в профиле пользователя.
+fn legacy_dir() -> PathBuf { winsys::known_folder_local_appdata().join("Programs").join("RustyRAM") }
+fn legacy_rusty_inc() -> PathBuf { winsys::known_folder_roaming_appdata().join(r"Microsoft\Windows\Start Menu\Programs\Rusty Inc") }
 
 /// PowerShell-строка в одинарных кавычках.
 fn ps_quote(s: &str) -> String { format!("'{}'", s.replace('\'', "''")) }
@@ -56,39 +66,28 @@ fn shortcut(lnk: &Path, target: &Path, args: &str, desc: &str) -> Result<(), Str
 fn reg_sz(name: &str, val: &str) {
     let (k, n, v) = (wide(UNINSTALL_KEY), wide(name), wide(val));
     // SAFETY: строки с NUL живут до конца вызова, размер — в байтах вместе с NUL
-    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, k.as_ptr(), n.as_ptr(), REG_SZ, v.as_ptr().cast(), (v.len() * 2) as u32) };
+    unsafe { RegSetKeyValueW(HKEY_LOCAL_MACHINE, k.as_ptr(), n.as_ptr(), REG_SZ, v.as_ptr().cast(), (v.len() * 2) as u32) };
 }
 
 fn reg_dword(name: &str, val: u32) {
     let (k, n) = (wide(UNINSTALL_KEY), wide(name));
     // SAFETY: DWORD по указателю, 4 байта
-    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, k.as_ptr(), n.as_ptr(), REG_DWORD, (&val as *const u32).cast(), 4) };
+    unsafe { RegSetKeyValueW(HKEY_LOCAL_MACHINE, k.as_ptr(), n.as_ptr(), REG_DWORD, (&val as *const u32).cast(), 4) };
 }
 
-/// Новая версия установленной программы запущена впервые — Windows показывает старый значок из своего кэша
-/// («Пуск», Проводник, панель задач). Пересоздаём ярлыки (заодно появится «Удалить», если его не было)
-/// и `ie4uinit -show` просит Windows перечитать значки. В фоне: PowerShell для ярлыков небыстрый.
-pub fn refresh_icons_if_updated() {
-    if registered_version().as_deref() == Some(env!("CARGO_PKG_VERSION")) { return; }
-    std::thread::spawn(|| {
-        // удаляем и создаём заново: перезапись того же .lnk «Пуск» может не заметить
-        let _ = std::fs::remove_file(shortcut_path());
-        let _ = std::fs::remove_file(uninstall_shortcut_path());
-        let _ = shortcuts(&installed_exe());
-        // закреплённый на панели задач ярлык только перезаписываем: удалённый — открепится
-        let pinned = winsys::known_folder_roaming_appdata().join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\RustyRAM.lnk");
-        if pinned.exists() { let _ = shortcut(&pinned, &installed_exe(), "", "RustyRAM — очистка памяти"); }
-        let _ = Command::new("ie4uinit.exe").arg("-show").creation_flags(CREATE_NO_WINDOW).spawn();
-    });
+fn reg_delete(root: HKEY) {
+    let k = wide(UNINSTALL_KEY);
+    // SAFETY: строка с NUL
+    unsafe { RegDeleteTreeW(root, k.as_ptr()) };
 }
 
-/// Версия установленной копии из «Параметров → Приложения».
+/// Версия установленной копии из «Параметров → Приложения» (читать может любой).
 fn registered_version() -> Option<String> {
     let (k, n) = (wide(UNINSTALL_KEY), wide("DisplayVersion"));
     let mut buf = [0u16; 32];
     let mut len = (buf.len() * 2) as u32;
     // SAFETY: строки с NUL, буфер и его размер в байтах
-    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, k.as_ptr(), n.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut len) };
+    let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, k.as_ptr(), n.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut len) };
     (r == 0).then(|| String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1)]))
 }
 
@@ -104,33 +103,93 @@ fn on_start(here: bool, dev: bool, installed: Option<&str>, ours: &str) -> Start
     }
 }
 
-/// Запущена копия не из папки установки (скачали, собрали в dist): сама закрывает работающую,
-/// ставит или обновляет установку с ярлыками и перезапускается оттуда. true — этой копии выйти.
+/// Запущена копия не из папки установки (скачали, старая установка в профиле): просит UAC и ставит
+/// себя в Program Files, убирает старую установку и перезапускается оттуда. true — этой копии выйти.
 pub fn take_over() -> bool {
     let installed = if installed_exe().exists() { registered_version() } else { None };
     match on_start(is_installed(), is_dev_build(), installed.as_deref(), env!("CARGO_PKG_VERSION")) {
         Start::Here => false,
-        Start::RunInstalled => launch(&installed_exe(), "").is_ok(),
+        Start::RunInstalled => { cleanup_legacy(); launch(&installed_exe(), "").is_ok() }
         Start::Install { first } => {
             crate::tray::ask_running_to_quit();
-            match install().and_then(|exe| launch(&exe, if first { SETTINGS_ARG } else { "" })) {
+            match install_elevated().and_then(|exe| launch(&exe, if first { SETTINGS_ARG } else { "" })) {
                 Ok(()) => true,
-                Err(e) => { message(&format!("Не удалось установить RustyRAM: {e}
-
-Работаю отсюда."), MB_OK | MB_ICONINFORMATION); false }
+                Err(e) => { message(&format!("Не удалось установить RustyRAM: {e}\n\nРаботаю отсюда."), MB_OK | MB_ICONINFORMATION); false }
             }
         }
     }
 }
 
+/// Себя же с `--install` через UAC; удалось — убрать старую установку из профиля. Возвращает путь к копии.
+pub fn install_elevated() -> Result<PathBuf, String> {
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    match winsys::run_elevated(&me, INSTALL_ARG) {
+        Some(0) => { cleanup_legacy(); Ok(installed_exe()) }
+        None => Err("нужны права администратора, а в окне UAC отказались".into()),
+        Some(_) => Err("подробности — в журнале службы".into()),
+    }
+}
+
+/// Новые байты exe — на место установленного. Занятый exe (работает служба или старая копия)
+/// перезаписать нельзя, но можно переименовать: этим и пользуется `update::swap_in`.
+fn put_exe(bytes: &[u8]) -> Result<(), String> {
+    let target = installed_exe();
+    std::fs::create_dir_all(install_dir()).map_err(|e| format!("{}: {e}", install_dir().display()))?;
+    if target.exists() { rustyram::update::swap_in(&target, bytes) } else { std::fs::write(&target, bytes).map_err(|e| format!("{}: {e}", target.display())) }
+}
+
+/// `--install`, уже с правами: копия себя в Program Files, служба — на новый exe, ярлыки, запись в «Приложения».
+pub fn install_system() -> Result<(), String> {
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    if !same(&me, &installed_exe()) {
+        put_exe(&std::fs::read(&me).map_err(|e| format!("{}: {e}", me.display()))?)?;
+    }
+    after_new_exe()
+}
+
+/// `--update`, уже с правами: скачать последний релиз, сверить SHA-256 от GitHub и поставить.
+/// Скачивает и проверяет сама установленная копия, а не программа пользователя: ей подсунуть нечего.
+pub fn update_system() -> Result<(), String> {
+    use rustyram::update;
+    let rel = update::latest()?.ok_or("релизов нет")?;
+    if !update::is_newer(&rel.version, env!("CARGO_PKG_VERSION")) { return Ok(()); }
+    let (url, digest) = (rel.exe_url.ok_or("в релизе нет exe")?, rel.digest.ok_or("у exe нет SHA-256")?);
+    let bytes = update::https_get(&url, |_, _| {})?;
+    update::verify(&bytes, &digest)?;
+    put_exe(&bytes)?;
+    after_new_exe()
+}
+
+/// Exe обновился: служба — на новый, ярлыки и «Приложения» — с новой версией, задача «без UAC» — на Program Files.
+fn after_new_exe() -> Result<(), String> {
+    let exe = installed_exe();
+    restart_if_running()?;
+    shortcuts(&exe)?;
+    register_uninstall();
+    if rustyram::admintask::exists() { rustyram::admintask::create()?; }
+    refresh_icons(&exe);
+    Ok(())
+}
+
+/// Windows показывает старый значок из своего кэша («Пуск», панель задач): закреплённый ярлык
+/// перезаписываем (удалённый — открепится), `ie4uinit -show` просит перечитать значки.
+fn refresh_icons(exe: &Path) {
+    let pinned = winsys::known_folder_roaming_appdata().join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\RustyRAM.lnk");
+    if pinned.exists() { let _ = shortcut(&pinned, exe, "", "RustyRAM — очистка памяти"); }
+    let _ = Command::new("ie4uinit.exe").arg("-show").creation_flags(CREATE_NO_WINDOW).spawn();
+}
+
 fn shortcuts(target: &Path) -> Result<(), String> {
     std::fs::create_dir_all(rusty_inc()).map_err(|e| e.to_string())?;
+    // удаляем и создаём заново: перезапись того же .lnk «Пуск» может не заметить
+    let _ = std::fs::remove_file(shortcut_path());
+    let _ = std::fs::remove_file(uninstall_shortcut_path());
     shortcut(&shortcut_path(), target, "", "RustyRAM — очистка памяти")?;
     shortcut(&uninstall_shortcut_path(), target, UNINSTALL_ARG, "Удалить RustyRAM")
 }
 
 /// Запись в «Параметры → Приложения» (и «Удалить» в контекстном меню ярлыка в «Пуске»).
-pub fn register_uninstall() {
+fn register_uninstall() {
     let exe = installed_exe();
     reg_sz("DisplayName", "RustyRAM");
     reg_sz("DisplayVersion", env!("CARGO_PKG_VERSION"));
@@ -144,15 +203,16 @@ pub fn register_uninstall() {
     reg_dword("EstimatedSize", std::fs::metadata(&exe).map(|m| (m.len() / 1024) as u32).unwrap_or(0));
 }
 
-/// Копирует себя в папку установки, создаёт ярлыки и запись для удаления. Возвращает путь к копии.
-pub fn install() -> Result<PathBuf, String> {
-    let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    let target = installed_exe();
-    std::fs::create_dir_all(install_dir()).map_err(|e| e.to_string())?;
-    if !same(&me, &target) { std::fs::copy(&me, &target).map_err(|e| format!("не скопировался exe: {e}"))?; }
-    shortcuts(&target)?;
-    register_uninstall();
-    Ok(target)
+/// Убрать установку до 0.1.7 из профиля: ярлыки, запись в «Приложениях», папку. Права не нужны.
+fn cleanup_legacy() {
+    let _ = std::fs::remove_file(legacy_rusty_inc().join("RustyRAM.lnk"));
+    let _ = std::fs::remove_file(legacy_rusty_inc().join("Удалить RustyRAM.lnk"));
+    let _ = std::fs::remove_dir(legacy_rusty_inc()); // только если там больше нет моих программ
+    reg_delete(HKEY_CURRENT_USER);
+    let dir = legacy_dir();
+    if !dir.exists() { return; }
+    // запущены оттуда — exe занят, пока не выйдем
+    if std::env::current_exe().is_ok_and(|e| e.starts_with(&dir)) { remove_dir_later(&dir) } else { let _ = std::fs::remove_dir_all(&dir); }
 }
 
 pub fn launch(exe: &Path, arg: &str) -> Result<(), String> {
@@ -167,29 +227,34 @@ fn message(text: &str, flags: u32) -> i32 {
     unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), flags) }
 }
 
-/// `RustyRAM.exe --uninstall`: спросить, закрыть работающую копию, убрать программу и её настройки.
-/// Службу не трогает: её ставил администратор, и удалять её — ему (в настройках, «Служба»).
+/// `RustyRAM.exe --uninstall`: спросить, закрыть работающую копию, убрать свои настройки и автозапуск,
+/// а через UAC — службу, задачу, ярлыки и папку в Program Files.
 pub fn uninstall() {
-    let svc = if rustyram::service::install::is_installed() { "\n\nСлужба RustyRAM останется: её удаляет администратор в настройках программы." } else { "" };
+    let svc = if rustyram::service::install::is_installed() { "\n\nСлужба RustyRAM удалится вместе с программой." } else { "" };
     if message(&format!("Удалить RustyRAM?{svc}"), MB_YESNO | MB_ICONQUESTION) != IDYES { return; }
+    let Ok(me) = std::env::current_exe() else { return };
+    if winsys::run_elevated(&me, UNINSTALL_SYSTEM_ARG) != Some(0) {
+        message("RustyRAM не удалён: нужны права администратора.", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
     crate::tray::ask_running_to_quit();
     let _ = winsys::set_autostart(false);
+    if let Some(d) = rustyram::settings::Settings::path().parent() { let _ = std::fs::remove_dir_all(d); }
+    cleanup_legacy();
+    message("RustyRAM удалён.", MB_OK | MB_ICONINFORMATION);
+}
+
+/// `--uninstall-system`, уже с правами. Папку Program Files cmd удалит после выхода всех копий.
+pub fn uninstall_system() -> Result<(), String> {
+    use rustyram::service::install as svc;
+    svc::uninstall_service()?;
+    rustyram::admintask::delete()?;
     let _ = std::fs::remove_file(shortcut_path());
     let _ = std::fs::remove_file(uninstall_shortcut_path());
-    let _ = std::fs::remove_dir(rusty_inc()); // только если там больше нет моих программ
-    let k = wide(UNINSTALL_KEY);
-    // SAFETY: строка с NUL
-    unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, k.as_ptr()) };
-    if let Some(d) = rustyram::settings::Settings::path().parent() { let _ = std::fs::remove_dir_all(d); }
-    let dir = install_dir();
-    if std::env::current_exe().is_ok_and(|e| e.starts_with(&dir)) {
-        // свой exe, пока он запущен, не удалить: cmd подождёт ~2 с, пока мы выйдем
-        let _ = Command::new("cmd").raw_arg(format!("/c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"", dir.display()))
-            .current_dir(std::env::temp_dir()).creation_flags(CREATE_NO_WINDOW).spawn();
-    } else {
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-    message("RustyRAM удалён.", MB_OK | MB_ICONINFORMATION);
+    let _ = std::fs::remove_dir(rusty_inc());
+    reg_delete(HKEY_LOCAL_MACHINE);
+    remove_dir_later(&install_dir());
+    Ok(())
 }
 
 #[cfg(test)]
@@ -201,7 +266,7 @@ mod tests {
         // из папки установки и сборки разработчика — работаем как есть
         assert_eq!(on_start(true, false, Some("0.1.0"), "0.1.0"), Start::Here);
         assert_eq!(on_start(false, true, None, "0.1.0"), Start::Here);
-        // скачанная копия: нет установки — ставим, первый раз с окном настроек
+        // скачанная копия (или старая установка в профиле): нет установки — ставим, первый раз с окном настроек
         assert_eq!(on_start(false, false, None, "0.1.0"), Start::Install { first: true });
         // та же или новее — ставим поверх (пересобранная 0.1.0 тоже обновляет)
         assert_eq!(on_start(false, false, Some("0.1.0"), "0.1.0"), Start::Install { first: false });
@@ -214,15 +279,17 @@ mod tests {
     fn quotes_for_powershell() { assert_eq!(ps_quote(r"C:\Users\O'Neil\a.lnk"), r"'C:\Users\O''Neil\a.lnk'"); }
 
     #[test]
-    fn shortcuts_straight_in_rusty_inc() {
+    fn shortcuts_for_all_users() {
         assert!(shortcut_path().ends_with(r"Programs\Rusty Inc\RustyRAM.lnk"), "{}", shortcut_path().display());
         assert!(uninstall_shortcut_path().ends_with(r"Programs\Rusty Inc\Удалить RustyRAM.lnk"));
-        assert!(shortcut_path().is_absolute());
+        assert!(shortcut_path().starts_with(winsys::known_folder_program_data()), "общий «Пуск» лежит в ProgramData: {}", shortcut_path().display());
     }
 
     #[test]
-    fn installs_into_local_programs() {
-        assert!(installed_exe().ends_with(r"AppData\Local\Programs\RustyRAM\RustyRAM.exe"), "{}", installed_exe().display());
+    fn installs_into_program_files() {
+        assert!(installed_exe().starts_with(winsys::known_folder_program_files()), "{}", installed_exe().display());
+        assert!(installed_exe().ends_with(r"RustyRAM\RustyRAM.exe"));
+        assert!(legacy_dir().ends_with(r"AppData\Local\Programs\RustyRAM"), "{}", legacy_dir().display());
     }
 
     #[test]
