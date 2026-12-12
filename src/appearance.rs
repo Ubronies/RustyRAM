@@ -6,11 +6,10 @@ pub(crate) fn apply(theme: crate::Theme<'_>, prefs: rustyram::settings::Appearan
         2 => false,
         _ => rustyram::winsys::system_dark(),
     });
-    theme.set_simple(p.simple);
-    theme.set_signal(p.signal);
     theme.set_palette(p.palette as i32);
-    theme.set_icon_family(p.icon_family as i32);
     theme.set_brightness(p.brightness as i32);
+    theme.set_tray_mode(p.tray as i32);
+    theme.set_tray_frame(p.tray_frame as i32);
     theme.set_motion(p.motion);
     theme.set_system_motion(animations_enabled());
 }

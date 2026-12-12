@@ -118,6 +118,30 @@ thread_local! {
     /// найденное обновление: с exe и SHA-256 из GitHub — иначе не предлагаем
     static PENDING: RefCell<Option<update::Release>> = const { RefCell::new(None) };
     static UPDATE_STATUS: RefCell<String> = const { RefCell::new(String::new()) };
+    /// «Процессы»: столбец сортировки (0 — имя, 1 — всего, 2 — в ОЗУ, 3 — в подкачке), по возрастанию; строка поиска
+    static SORT: std::cell::Cell<(i32, bool)> = const { std::cell::Cell::new((1, false)) };
+    static FILTER: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// Список «Процессов»: найти по имени, отсортировать, оставить первые 40.
+pub fn proc_list(mut v: Vec<procs::Proc>, filter: &str, key: i32, asc: bool) -> Vec<procs::Proc> {
+    let f = filter.trim().to_lowercase();
+    v.retain(|p| f.is_empty() || p.name.to_lowercase().contains(&f));
+    match key {
+        0 => v.sort_by_key(|p| p.name.to_lowercase()),
+        2 => v.sort_by_key(|p| p.ws),
+        3 => v.sort_by_key(|p| p.swapped()),
+        _ => v.sort_by_key(|p| p.private),
+    }
+    if !asc { v.reverse(); }
+    v.truncate(40);
+    v
+}
+
+/// «1 процесс», «3 процесса», «7 процессов».
+pub fn processes(n: usize) -> String {
+    let w = match (n % 10, n % 100) { (1, 11) => "процессов", (1, _) => "процесс", (2..=4, 12..=14) => "процессов", (2..=4, _) => "процесса", _ => "процессов" };
+    format!("{n} {w}")
 }
 
 fn win() -> Option<SettingsWindow> { WIN.with(|w| w.borrow().as_ref().map(|w| w.clone_strong())) }
@@ -179,6 +203,15 @@ fn wire(app: &Shared, w: &SettingsWindow) {
     let a = app.clone();
     w.on_page_changed(move |_| { if let Some(w) = win() { fill(&a, &w); } });
     let cfg = w.global::<Cfg>();
+    cfg.on_sort_procs(|key| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() {
+        // тот же столбец — обратный порядок; новый: имя по алфавиту, числа — от больших
+        SORT.with(|s| { let (k, asc) = s.get(); s.set(if k == key { (key, !asc) } else { (key, key == 0) }); });
+        refresh(a);
+    }));
+    cfg.on_filter_procs(|t| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() {
+        FILTER.with(|f| *f.borrow_mut() = t.to_string());
+        refresh(a);
+    }));
     cfg.on_trim(|pid| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { app::trim(a, pid as u32) }));
     cfg.on_clean_now(with_app(app::start_clean));
     cfg.on_set_preset(|i| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() {
@@ -193,8 +226,8 @@ fn wire(app: &Shared, w: &SettingsWindow) {
     w.global::<Theme>().on_appearance_changed(|| app::APP.with(|a| if let Some(app) = a.borrow().as_ref() && let Some(w) = win() {
         let t = w.global::<Theme>();
         app.borrow_mut().settings.appearance = rustyram::settings::Appearance {
-            simple: t.get_simple(), signal: t.get_signal(), palette: t.get_palette().clamp(0, 3) as u8,
-            icon_family: t.get_icon_family().clamp(0, 2) as u8, brightness: t.get_brightness().clamp(0, 2) as u8, motion: t.get_motion(),
+            palette: t.get_palette().clamp(0, 3) as u8, brightness: t.get_brightness().clamp(0, 2) as u8, motion: t.get_motion(),
+            tray: t.get_tray_mode().clamp(0, 1) as u8, tray_frame: t.get_tray_frame().clamp(0, 2) as u8,
         };
         app::invalidate_icon(app);
         save_and_fill(app);
@@ -305,18 +338,35 @@ pub fn refresh(app: &Shared) {
     let (freed, ago) = a.last_clean_text();
     cfg.set_last_freed(freed.into());
     cfg.set_last_ago(ago.into());
+    let (cache, used, cached, free) = crate::popup::gauge(&st);
+    cfg.set_cache(cache);
+    cfg.set_used_gb(used.into());
+    cfg.set_cache_gb(cached.into());
+    cfg.set_free_gb(free.into());
+    let (line, area) = rustyram::history::graph_path(&a.hist.values(), a.hist.cap(), 308.0, 64.0);
+    cfg.set_line(line.into());
+    cfg.set_area(area.into());
     if w.get_page() == Section::Processes as i32 {
-        let items: Vec<ProcItem> = procs::top(&procs::own(), 30).into_iter().map(|p| {
+        let (key, asc) = SORT.with(std::cell::Cell::get);
+        let list = FILTER.with(|f| proc_list(procs::own(), &f.borrow(), key, asc));
+        let top = list.iter().map(|p| p.ws).max().unwrap_or(0).max(1);
+        let in_ram: u64 = list.iter().map(|p| p.ws).sum();
+        cfg.set_proc_sort(key);
+        cfg.set_proc_asc(asc);
+        cfg.set_proc_footer(format!("Показано: {} · в ОЗУ у них {}", processes(list.len()), crate::popup::fmt_size(in_ram)).into());
+        let items: Vec<ProcItem> = list.into_iter().map(|p| {
             let (badge, badge_ok) = a.badge(p.pid);
             ProcItem {
                 pid: p.pid as i32,
                 leak: a.leaks.contains(&p.pid),
                 name: p.name.strip_suffix(".exe").unwrap_or(&p.name).into(),
-                mb: crate::popup::fmt_mb(p.private).into(),
-                ws: crate::popup::fmt_mb(p.ws).into(),
-                swap: crate::popup::fmt_mb(p.swapped()).into(),
+                mb: crate::popup::fmt_size(p.private).into(),
+                ws: crate::popup::fmt_size(p.ws).into(),
+                swap: crate::popup::fmt_size(p.swapped()).into(),
                 badge: badge.into(),
                 badge_ok,
+                icon: crate::popup::proc_icon(&p.path),
+                share: p.ws as f32 / top as f32,
             }
         }).collect();
         cfg.set_procs(ModelRc::new(VecModel::from(items)));
@@ -511,11 +561,17 @@ mod tests {
             let c = w.global::<Cfg>();
             c.set_version("0.1.0".into());
             c.set_ram(0.63); c.set_ram_text("10,1 из 16 ГБ".into());
+            c.set_cache(0.12); c.set_used_gb("10,1 ГБ".into()); c.set_cache_gb("1,9 ГБ".into()); c.set_free_gb("4 ГБ".into());
+            c.set_proc_footer("Показано: 2 процесса · в ОЗУ у них 1,2 ГБ".into());
+            let mut ring = rustyram::history::Ring::new(1800);
+            for i in 0..1800 { ring.push((60.0 + 15.0 * (i as f32 / 120.0).sin()) as u8); }
+            let (line, area) = rustyram::history::graph_path(&ring.values(), 1800, 308.0, 64.0);
+            c.set_line(line.into()); c.set_area(area.into());
             c.set_commit(0.45); c.set_commit_text("14,2 из 31,5 ГБ".into());
             c.set_cache_text("4,3 ГБ".into()); c.set_swap(0.28); c.set_swap_text("1,1 из 3,9 ГБ".into()); c.set_freed_text("2 345 МБ".into());
             c.set_procs(ModelRc::new(VecModel::from(vec![
-                ProcItem { pid: 1, name: "firefox".into(), mb: "2 345 МБ".into(), ws: "1 120 МБ".into(), swap: "1 225 МБ".into(), leak: true, badge: "".into(), badge_ok: true },
-                ProcItem { pid: 2, name: "Telegram".into(), mb: "812 МБ".into(), ws: "96 МБ".into(), swap: "716 МБ".into(), leak: false, badge: "−640 МБ".into(), badge_ok: true },
+                ProcItem { pid: 1, name: "firefox".into(), mb: "2,3 ГБ".into(), ws: "1,1 ГБ".into(), swap: "1,2 ГБ".into(), leak: true, badge: "".into(), badge_ok: true, icon: crate::popup::proc_icon(&(std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into()) + r"\explorer.exe")), share: 1.0 },
+                ProcItem { pid: 2, name: "Telegram".into(), mb: "812 МБ".into(), ws: "96 МБ".into(), swap: "716 МБ".into(), leak: false, badge: "−640 МБ".into(), badge_ok: true, icon: Default::default(), share: 0.1 },
             ])));
             c.set_areas(area_model(Areas { all_ws: true, ..Areas::deep() }, true, true));
             c.set_picks(picks(Auto::default()));
@@ -533,6 +589,21 @@ mod tests {
                 crate::test_ui::save_bmp(&format!("{}/target/settings-{page}-{}.bmp", env!("CARGO_MANIFEST_DIR"), if dark { "dark" } else { "light" }), 1040, 740, &px);
             }
         }
+    }
+
+    #[test]
+    fn process_list_sorts_and_filters() {
+        let p = |pid, name: &str, private, ws| procs::Proc { pid, name: name.into(), private, ws, path: String::new() };
+        let v = vec![p(1, "Code.exe", 30, 10), p(2, "chrome.exe", 50, 40), p(3, "Telegram.exe", 20, 5)];
+        let ids = |v: Vec<procs::Proc>| v.iter().map(|p| p.pid).collect::<Vec<_>>();
+        assert_eq!(ids(proc_list(v.clone(), "", 1, false)), [2, 1, 3], "всего, от больших");
+        assert_eq!(ids(proc_list(v.clone(), "", 0, true)), [2, 1, 3], "имя без учёта регистра");
+        assert_eq!(ids(proc_list(v.clone(), "", 3, false)), [1, 3, 2], "в подкачке");
+        assert_eq!(ids(proc_list(v.clone(), " TELE", 1, false)), [3], "поиск без учёта регистра");
+        assert_eq!(processes(1), "1 процесс");
+        assert_eq!(processes(3), "3 процесса");
+        assert_eq!(processes(11), "11 процессов");
+        assert_eq!(processes(22), "22 процесса");
     }
 
     #[test]

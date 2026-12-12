@@ -1,97 +1,83 @@
-// Design tokens in the Windows 11 (Fluent) manner: one place for every colour, size and timing,
-// light and dark. Components never use a raw colour: they ask Theme.
+// Тема «Лёд»: цвета дракона Rusty. Чешуя #FFFFFF, бронепластины #6A92AB, пасть #2D6588,
+// глаза #CDF4FF, язык #EEADB3. Компоненты не берут цвет напрямую — только отсюда.
 
 export global Theme {
-    in-out property <bool> dark: false;
-    in-out property <bool> simple: false;
-    in-out property <bool> signal: false;
-    out property <int> style: signal ? 2 : simple ? 0 : 1;
-    public function select-style(i:int) {
-        simple = i == 0;
-        signal = i == 2;
-        appearance-changed();
-    }
-    in-out property <int> palette: 0;
-    in-out property <int> icon-family: 0;
-    in-out property <int> brightness: 0;
+    in-out property <bool> dark: true;
+    in-out property <int> palette: 0; // оттенок акцента, см. `accent`
+    in-out property <int> brightness: 0; // 0 — как в Windows, 1 — тёмная, 2 — светлая
     in-out property <bool> motion: true;
+    in-out property <int> tray-mode: 1; // значок в трее: 0 — эмблема, 1 — цифры
+    in-out property <int> tray-frame: 0; // цифры: 0 — без фона, 1 — в рамке, 2 — на плашке
     in property <bool> system-motion: true;
     out property <bool> animated: motion && system-motion;
-    in property <bool> preview: false;
     callback appearance-changed();
 
-    // surfaces: a soft Mica-like backdrop, white layered cards with a hairline stroke
-    out property <color> backdrop-top: simple ? (dark ? #20252c : #f2f4f7) : (dark ? #0c1828 : #e9f1fb);
-    out property <color> backdrop-bottom: simple ? (dark ? #191e25 : #f8f9fb) : (dark ? #101b2c : #f3f7fd);
-    out property <brush> backdrop: @linear-gradient(160deg, backdrop-top 0%, backdrop-bottom 60%);
-    out property <color> card: dark ? (simple ? #272e37 : #18273b) : #ffffff;
-    out property <color> card-stroke: dark ? #465b743f : #263b531c;
-    out property <color> card-shadow: simple ? transparent : (dark ? #00091628 : #1638580e);
-    out property <color> control: dark ? #22344a : #ffffff; // buttons, combo boxes
-    out property <color> control-stroke: dark ? #57708c6b : #4e6b983d;
-    out property <color> subtle: dark ? #b7daff0d : #3064b00a; // hover
-    out property <color> subtle-pressed: dark ? #b7daff18 : #3064b015;
-    out property <color> track: dark ? #ffffff2e : #00000026; // slider and bar tracks
-    out property <color> strong-stroke: dark ? #ffffff8a : #00000072; // radio and toggle rims
-    out property <color> separator: dark ? #ffffff14 : #00000012;
-    out property <color> selected: accent.with-alpha(dark ? 0.13 : 0.1); // the chosen navigation row
+    // поверхности: ровный фон, карточки без теней — только цвет и тонкая линия
+    out property <color> backdrop: dark ? #0c1822 : #f3f7fa;
+    out property <color> sidebar: dark ? #0f1d28 : #eaf1f6;
+    out property <color> card: dark ? #12222e : #ffffff;
+    out property <color> card-stroke: dark ? #20384a : #d8e4ec;
+    out property <color> card-shadow: transparent;
+    out property <color> control: dark ? #172b39 : #ffffff; // кнопки, списки
+    out property <color> control-stroke: dark ? #2a4558 : #c5d5e1;
+    out property <color> subtle: dark ? #ffffff0d : #2d65880d; // наведение
+    out property <color> subtle-pressed: dark ? #ffffff17 : #2d658818;
+    out property <color> track: dark ? #ffffff1c : #2d65881f;
+    out property <color> strong-stroke: dark ? #8fa6b8 : #6b8597; // ободки переключателей
+    out property <color> separator: dark ? #1c3142 : #e3ebf1;
+    out property <color> selected: accent.with-alpha(dark ? 0.16 : 0.12); // выбранный пункт меню
 
-    // text
-    out property <color> text: dark ? #eff5ff : #182b44;
-    out property <color> secondary: dark ? #bac9df : #4b5e79;
-    out property <color> tertiary: dark ? #99acc6 : #536681; // >= 4.5:1 on card and backdrop
+    // текст
+    out property <color> text: dark ? #ffffff : #12283a;
+    out property <color> secondary: dark ? #9fb6c6 : #557085;
+    out property <color> tertiary: dark ? #7f97a9 : #5f7a8c; // не ниже 4,5:1 на карточке и фоне
 
-    // accent and status
-    out property <color> accent: palette == 0 ? (dark ? #71e6ff : #1763d2) : palette == 1 ? (dark ? #c2afff : #6940c4) : palette == 2 ? (dark ? #83e7c7 : #08745c) : (dark ? #ffcd88 : #945500);
-    out property <color> accent-hover: dark ? accent.brighter(0.08) : accent.darker(0.08);
-    out property <color> on-accent: dark ? #102537 : #ffffff;
-    out property <color> orange: dark ? #fc9d5a : #b85000; // warnings only; dark enough for text in light
-    out property <color> green: dark ? #6ccb5f : #0f7b0f;
-    out property <color> red: dark ? #ff99a4 : #c42b1c;
-    out property <color> yellow: dark ? #fce100 : #d1a500;
+    // акцент — заливки, шкала, график, переключатели; button — главные кнопки (белый текст)
+    out property <color> accent: palette == 1 ? (dark ? #8fd3f0 : #1f7fb0) : palette == 2 ? (dark ? #6f9fe0 : #2b5fa8) : palette == 3 ? (dark ? #a3aee6 : #4a5ba8) : (dark ? #6a92ab : #2d6588);
+    out property <color> accent-hover: dark ? accent.brighter(0.12) : accent.darker(0.12);
+    out property <color> on-accent: dark ? #0c1822 : #ffffff;
+    out property <color> button: palette == 1 ? #23709a : palette == 2 ? #2b5fa8 : palette == 3 ? #4a5ba8 : #2d6588;
+    out property <color> button-hover: button.brighter(0.15);
+    out property <color> on-button: #ffffff;
+
+    // состояния: «хорошо» — цвет глаз, предупреждение — язык, опасность — розово-красный
+    out property <color> green: dark ? #cdf4ff : #1b7fae;
+    out property <color> orange: dark ? #eeadb3 : #a64d5c;
+    out property <color> red: dark ? #e5737d : #c2414f;
+    out property <color> yellow: orange;
     // щит UAC из Windows (ставит Rust); пусто — рисуем знак шрифтом
     in property <image> shield;
-    // огонёк службы: зелёный — работает, жёлтый — не установлена, красный — остановлена или не отвечает
+    // огонёк службы: голубой — работает, розовый — не установлена или устарела, красный — остановлена
     public pure function svc-color(s: int) -> color {
-        s == 1 ? green : s == 2 ? yellow : s == 4 || s == 7 ? (dark ? #ff4d4f : #d13438) : s == 0 || s == 5 ? tertiary : orange
+        s == 1 ? green : s == 4 || s == 7 ? red : s == 0 || s == 5 ? tertiary : orange
     }
-    out property <color> skeleton: dark ? #ffffff17 : #00000012; // loading placeholders
-    out property <float> frost: dark ? 0.04 : 0.025; // opacity of the frost-noise tile over the backdrop
-    out property <color> thumb: dark ? #454549 : #ffffff;
+    out property <color> skeleton: dark ? #ffffff17 : #00000012;
+    out property <color> thumb: #ffffff;
 
-    // the case schematic on «Обзор»: a darker well, flat parts on it, fine hub lines; air coming
-    // in is drawn cool, air going out warm
-    out property <color> case-well: dark ? #102034 : #eaf2fc;
-    out property <color> case-part: dark ? #2b4560 : #cbdced;
-    out property <color> case-hub: dark ? #55718f : #9bb7d5;
-    out property <color> cool: dark ? #7dd3fc : #0284c7;
-    out property <color> warm: dark ? #fb7185 : #dc2626;
+    // шкала-планка: заполненные чипы — от пасти к бронепластинам, кэш — бледный, свободные — контур
+    out property <color> chip-from: dark ? #2d6588 : #2d6588;
+    out property <color> chip-to: accent;
+    out property <color> chip-empty: dark ? #0f1d28 : #eef3f7;
 
-    out property <color> violet: dark ? #c2afff : #6940c4;
-    out property <color> mint: dark ? #83e7c7 : #08745c;
-    out property <color> hero-from: dark ? (signal ? #102d45 : #193c52) : #dceeff;
-    out property <color> hero-to: dark ? (signal ? #332455 : #29264b) : #efeaff;
-
-    // type (Segoe UI Variable, the Windows 11 font) and icons (Segoe Fluent Icons);
-    // Windows 10 has neither: Segoe UI and Segoe MDL2 Assets (same codepoints for every glyph we use)
+    // шрифт Windows 11 и значки Segoe Fluent; на Windows 10 их нет — Segoe UI и Segoe MDL2 Assets
     in property <bool> win10;
     out property <string> font: win10 ? "Segoe UI" : "Segoe UI Variable Text";
     out property <string> display-font: win10 ? "Segoe UI" : "Segoe UI Variable Display";
     out property <string> icons: win10 ? "Segoe MDL2 Assets" : "Segoe Fluent Icons";
-    out property <length> title: 28px;
-    out property <length> display: 20px; // app name, dialog titles
+    out property <length> title: 24px;
+    out property <length> display: 20px;
     out property <length> body-strong: 14px;
     out property <length> body: 13px;
     out property <length> caption: 12px;
     out property <length> stat: 26px;
 
-    // shape and rhythm (4 px grid)
-    out property <length> radius: simple ? 8px : 16px; // cards
-    out property <length> radius-control: simple ? 6px : 9px;
-    out property <length> pad: 18px;
+    // форма и ритм (сетка 8 px): окно 12, карточки 10, кнопки 8
+    out property <length> radius: 10px;
+    out property <length> radius-control: 8px;
+    out property <length> pad: 16px;
     out property <length> gap: 12px;
 
-    // motion
-    out property <duration> quick: animated ? (simple ? 100ms : 160ms) : 0ms; // Fluent's fast duration
-    out property <duration> normal: animated ? 240ms : 0ms;
+    // движение
+    out property <duration> quick: animated ? 140ms : 0ms;
+    out property <duration> normal: animated ? 220ms : 0ms;
 }

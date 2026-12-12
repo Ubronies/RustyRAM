@@ -144,7 +144,7 @@ pub struct App {
     pub settings: Settings,
     /// загрузка памяти за час для графика: тик трея раз в 2 с → 1800 точек
     pub hist: Ring,
-    last_icon: Option<(u8, trayicon::Level, bool)>,
+    last_icon: Option<(u8, trayicon::Level, bool, trayicon::Look)>,
     pub busy: bool,
     /// утечки: сэмпл своих процессов раз в минуту; помеченные pid — для «Процессов»
     leak: Tracker,
@@ -258,10 +258,14 @@ fn tick(app: &Shared) {
     if a.ticks.is_multiple_of(30) { probe_service(); }
     let auto_clean = a.ticks.is_multiple_of(3) && auto_tick(&mut a, st.load_pct);
     let lvl = trayicon::level(st.load_pct, a.settings.warn_pct, a.settings.danger_pct);
-    let key = (st.load_pct.min(99), lvl, tray::light_taskbar());
+    let ap = a.settings.appearance.clamped();
+    // эмблема с искоркой — пару секунд после очистки
+    let spark = a.last_clean.is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(3));
+    let look = trayicon::Look { logo: ap.tray == 0, frame: ap.tray_frame, spark };
+    let key = (st.load_pct.min(99), lvl, tray::light_taskbar(), look);
     if a.last_icon != Some(key) {
         a.last_icon = Some(key);
-        tray::set_status(trayicon::render_themed(key.0, lvl, tray::icon_size(), key.2, a.settings.appearance.palette, a.settings.appearance.simple), &trayicon::tip(&st));
+        tray::set_status(trayicon::render(key.0, lvl, tray::icon_size(), key.2, look), &trayicon::tip(&st));
     }
     drop(a);
     if auto_clean { start_clean_with(app, true); }

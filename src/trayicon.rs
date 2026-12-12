@@ -1,4 +1,4 @@
-//! Значок в трее: процент занятой памяти цифрами; при нехватке памяти — на жёлтой или красной плашке.
+//! Значок в трее: эмблема или процент занятой памяти цифрами; при нехватке памяти цифры — на розовой или красной плашке.
 use crate::mem::Status;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::UI::WindowsAndMessaging::HICON;
@@ -38,40 +38,120 @@ pub fn place(icon: RECT, work: RECT, size: (i32, i32)) -> (i32, i32) {
     (x.min(work.right - w - GAP).max(work.left + GAP), y.min(work.bottom - h - GAP).max(work.top + GAP))
 }
 
-/// Значок `size_px`×`size_px`. `light_taskbar` — светлая панель задач (цифры тёмные).
-pub fn render(pct: u8, level: Level, size_px: i32, light_taskbar: bool) -> HICON {
+/// Эмблема — пиксельная планка памяти, 16 × 11 клеток: O — контур, S — бронепластины, D — пасть,
+/// W — чешуя, I — глаза дракона. Этот же рисунок читает scripts/make_ico.py для значка программы.
+pub const MARK: [&str; 11] = [
+    "OOOOOOOOOOOOOOOO",
+    "OSISSSSSSSSSSSSO",
+    "OSWWWSSSSSWWWSSO",
+    "OSWWWDSSSSWWWDSO",
+    ".OWWWDSSSSWWWDO.",
+    "OSWWWDSSSSWWWDSO",
+    "OSSDDDSSSSSDDDSO",
+    "OSSSSSSSSSSSSSSO",
+    "OOOOOOOOOOOOOOOO",
+    ".OIIIIO..OIIIIO.",
+    ".OOOOOO..OOOOOO.",
+];
+/// Искорка над правым углом — эмблема сразу после очистки.
+pub const SPARK: [&str; 3] = [
+    "..............S.",
+    ".............SIS",
+    "..............S.",
+];
+
+fn cell_rgb(c: u8) -> Option<u32> {
+    match c {
+        b'O' => Some(0x12283a),
+        b'S' => Some(0x6a92ab),
+        b'D' => Some(0x2d6588),
+        b'W' => Some(0xffffff),
+        b'I' => Some(0xcdf4ff),
+        _ => None,
+    }
+}
+
+/// Эмблема в квадрате 16 × 16 клеток: снизу два ряда воздуха, с искоркой — по одному сверху и снизу.
+pub fn mark_grid(spark: bool) -> Vec<&'static str> {
+    const EMPTY: &str = "................";
+    let mut g = vec![EMPTY; if spark { 1 } else { 3 }];
+    if spark { g.extend(SPARK); }
+    g.extend(MARK);
+    g.resize(16, EMPTY);
+    g
+}
+
+/// Как выглядит значок в трее.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Look {
+    /// эмблема вместо цифр
+    pub logo: bool,
+    /// цифры: 0 — без фона, 1 — в рамке, 2 — на плашке
+    pub frame: u8,
+    /// эмблема с искоркой (сразу после очистки)
+    pub spark: bool,
+}
+
+/// Значок `size_px`×`size_px`. `light_taskbar` — светлая панель задач.
+pub fn render(pct: u8, level: Level, size_px: i32, light_taskbar: bool, look: Look) -> HICON {
     let s = size_px.max(8);
-    make_icon(&pixels(pct, level, s, light_taskbar), s)
+    make_icon(&pixels(pct, level, s, light_taskbar, look), s)
 }
 
 /// ARGB-пиксели значка (строки сверху вниз).
-pub fn render_themed(pct:u8, level:Level, size_px:i32, light_taskbar:bool, palette:u8, simple:bool)->HICON {
-    let s=size_px.max(8);make_icon(&pixels_themed(pct,level,s,light_taskbar,palette,simple),s)
+fn pixels(pct: u8, level: Level, size_px: i32, light_taskbar: bool, look: Look) -> Vec<u32> {
+    if look.logo { mark_pixels(size_px, look.spark) } else { digit_pixels(pct, level, size_px, light_taskbar, look.frame) }
 }
-fn pixels(pct: u8, level: Level, size_px: i32, light_taskbar: bool) -> Vec<u32> {
-    pixels_themed(pct,level,size_px,light_taskbar,0,true)
-}
-fn pixels_themed(pct: u8, level: Level, size_px: i32, light_taskbar: bool, palette:u8, simple:bool) -> Vec<u32> {
+
+/// Эмблема в `s` пикселей: клетка на клетку при кратном размере, иначе — среднее по 4 × 4 подвыборкам.
+pub fn mark_pixels(size_px: i32, spark: bool) -> Vec<u32> {
     let s = size_px.max(8) as usize;
-    let text = pct.min(99).to_string();
-    let cov = text_coverage(&text, s as i32);
-    // (плашка, цифры) в RGB; на обычном уровне плашки нет — цифры цвета панели задач
-    let (plate, ink) = match level {
-        Level::Normal => (None, if simple {if light_taskbar {0x1b1b1f}else{0xffffff}} else {
-            match (palette.min(3),light_taskbar) {
-                (0,true)=>0x1763d2,(0,false)=>0x71e6ff,(1,true)=>0x6940c4,(1,false)=>0xc2afff,
-                (2,true)=>0x08745c,(2,false)=>0x83e7c7,(_,true)=>0x945500,(_,false)=>0xffcd88,
+    let g = mark_grid(spark);
+    let mut px = vec![0u32; s * s];
+    for y in 0..s {
+        for x in 0..s {
+            let (mut a, mut rgb) = (0.0f32, [0.0f32; 3]);
+            for j in 0..4 {
+                for i in 0..4 {
+                    let cx = ((x * 4 + i) * 16 / (s * 4)).min(15);
+                    let cy = ((y * 4 + j) * 16 / (s * 4)).min(15);
+                    if let Some(c) = cell_rgb(g[cy].as_bytes()[cx]) {
+                        a += 1.0;
+                        for (k, v) in rgb.iter_mut().enumerate() { *v += ((c >> (16 - 8 * k)) & 0xff) as f32; }
+                    }
+                }
             }
-        }),
-        Level::Warn => (Some(0xfc9d5a), 0x000000),
-        Level::Danger => (Some(0xc42b1c), 0xffffff),
+            if a > 0.0 {
+                let ch = |k: usize| (rgb[k] / a).round() as u32;
+                px[y * s + x] = (((a / 16.0 * 255.0).round() as u32) << 24) | (ch(0) << 16) | (ch(1) << 8) | ch(2);
+            }
+        }
+    }
+    px
+}
+
+/// Цифры: белые; на светлой панели без плашки — тёмно-синие, иначе их не видно.
+/// Мало памяти — плашка цвета языка, совсем мало — розово-красная.
+fn digit_pixels(pct: u8, level: Level, size_px: i32, light_taskbar: bool, frame: u8) -> Vec<u32> {
+    const NAVY: u32 = 0x12283a;
+    let s = size_px.max(8) as usize;
+    let t = (s / 16).max(1) as f32; // толщина рамки
+    let (plate, ink, ring) = match level {
+        Level::Warn => (Some(0xeeadb3), NAVY, false),
+        Level::Danger => (Some(0xe5737d), 0xffffff, false),
+        Level::Normal if frame == 2 => (Some(0x2d6588), 0xffffff, false),
+        Level::Normal => (None, if light_taskbar { NAVY } else { 0xffffff }, frame == 1),
     };
+    let room = if plate.is_some() || ring { s as i32 - 2 * t as i32 - 1 } else { s as i32 + 1 };
+    let text = pct.min(99).to_string();
+    let cov = text_coverage(&text, s as i32, room);
     let r = s as f32 / 5.0;
     let mut px = vec![0u32; s * s];
     for y in 0..s {
         for x in 0..s {
-            let pa = if plate.is_some() { rounded_cov(x, y, s, r) } else { 0.0 };
-            let ta = cov[y * s + x];
+            let pa = if plate.is_some() { rounded_cov(x, y, s, r, 0.0) } else { 0.0 };
+            let ra = if ring { (rounded_cov(x, y, s, r, 0.0) - rounded_cov(x, y, s, (r - t).max(1.0), t)).max(0.0) } else { 0.0 };
+            let ta = cov[y * s + x].max(ra);
             let rgb = |c: u32, k: u32| (c >> k) & 0xff;
             let mix = |k: u32| {
                 let base = plate.map_or(rgb(ink, k) as f32, |p| rgb(p, k) as f32);
@@ -85,21 +165,24 @@ fn pixels_themed(pct: u8, level: Level, size_px: i32, light_taskbar: bool, palet
 }
 
 /// Доля пикселя внутри скруглённого квадрата (4×4 подвыборки).
-fn rounded_cov(x: usize, y: usize, s: usize, r: f32) -> f32 {
+/// `inset` — отступ от краёв: так рисуем внутренний край рамки.
+fn rounded_cov(x: usize, y: usize, s: usize, r: f32, inset: f32) -> f32 {
+    let (lo, hi) = (inset, s as f32 - inset);
     let mut n = 0;
     for i in 0..4 {
         for j in 0..4 {
             let (fx, fy) = (x as f32 + (i as f32 + 0.5) / 4.0, y as f32 + (j as f32 + 0.5) / 4.0);
-            let cx = fx.clamp(r, s as f32 - r);
-            let cy = fy.clamp(r, s as f32 - r);
+            if fx < lo || fx > hi || fy < lo || fy > hi { continue; }
+            let cx = fx.clamp(lo + r, hi - r);
+            let cy = fy.clamp(lo + r, hi - r);
             if (fx - cx).powi(2) + (fy - cy).powi(2) <= r * r { n += 1; }
         }
     }
     n as f32 / 16.0
 }
 
-/// Цифры белым по чёрному через GDI со сглаживанием → покрытие 0..1 на пиксель.
-fn text_coverage(text: &str, s: i32) -> Vec<f32> {
+/// Цифры белым по чёрному через GDI со сглаживанием → покрытие 0..1 на пиксель; число — не шире `room`.
+fn text_coverage(text: &str, s: i32, room: i32) -> Vec<f32> {
     use windows_sys::Win32::Foundation::{RECT, SIZE};
     use windows_sys::Win32::Graphics::Gdi::*;
     let w = crate::winsys::wide(text);
@@ -121,7 +204,7 @@ fn text_coverage(text: &str, s: i32) -> Vec<f32> {
             let mut sz = SIZE { cx: 0, cy: 0 };
             GetTextExtentPoint32W(dc, w.as_ptr(), w.len() as i32 - 1, &mut sz);
             SelectObject(dc, old);
-            if sz.cx <= s + 1 || h <= 6 { break; }
+            if sz.cx <= room || h <= 6 { break; }
             DeleteObject(font);
             h -= 1;
         }
@@ -191,12 +274,15 @@ mod tests {
     #[ignore]
     fn dump_icons() {
         let (s, zoom) = (32usize, 8usize);
-        let cases = [(63, Level::Normal, false), (63, Level::Normal, true), (85, Level::Warn, false), (100, Level::Danger, false), (7, Level::Normal, false)];
+        let d = |frame| Look { frame, ..Look::default() };
+        let logo = |spark| Look { logo: true, spark, ..Look::default() };
+        let cases = [(63, Level::Normal, false, d(0)), (63, Level::Normal, true, d(0)), (63, Level::Normal, false, d(1)), (63, Level::Normal, false, d(2)),
+            (85, Level::Warn, false, d(0)), (100, Level::Danger, false, d(0)), (7, Level::Normal, false, logo(false)), (7, Level::Normal, true, logo(true))];
         let (w, h) = (s * zoom * cases.len(), s * zoom);
         let mut img = vec![0u32; w * h];
-        for (i, &(pct, lvl, light)) in cases.iter().enumerate() {
+        for (i, &(pct, lvl, light, look)) in cases.iter().enumerate() {
             let bg = if light { 0xeeeeee } else { 0x202020 };
-            let px = pixels(pct, lvl, s as i32, light);
+            let px = pixels(pct, lvl, s as i32, light, look);
             for y in 0..h {
                 for x in 0..s * zoom {
                     let p = px[(y / zoom) * s + x / zoom];
@@ -235,10 +321,24 @@ mod tests {
     }
 
     #[test]
+    fn mark_is_crisp_16_by_16() {
+        for spark in [false, true] {
+            let g = mark_grid(spark);
+            assert_eq!(g.len(), 16);
+            assert!(g.iter().all(|r| r.len() == 16 && r.bytes().all(|c| c == b'.' || cell_rgb(c).is_some())), "{g:?}");
+        }
+        let px = mark_pixels(16, false);
+        assert_eq!(px[0], 0, "угол прозрачный");
+        assert_eq!(px[3 * 16], 0xff12283a, "клетка на пиксель: контур без размытия");
+        assert_eq!(mark_pixels(32, true)[2 * 32 + 28], 0xff6a92ab, "искорка на 32 px");
+    }
+
+    #[test]
     fn render_makes_icon() {
         for size in [16, 20, 24, 32] {
-            for (pct, lvl) in [(5, Level::Normal), (85, Level::Warn), (100, Level::Danger)] {
-                let h = render(pct, lvl, size, false);
+            for (pct, lvl, look) in [(5, Level::Normal, Look::default()), (85, Level::Warn, Look { frame: 1, ..Look::default() }),
+                (100, Level::Danger, Look::default()), (40, Level::Normal, Look { logo: true, spark: true, frame: 0 })] {
+                let h = render(pct, lvl, size, false, look);
                 assert!(!h.is_null(), "{size} {pct}");
                 // SAFETY: наш значок
                 unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyIcon(h) };

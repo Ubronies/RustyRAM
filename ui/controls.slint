@@ -6,17 +6,12 @@ import { KeyPress, FocusRing } from "a11y.slint";
 import { Theme } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
 
-// Finite event feedback: the timer runs for one frame, never as an idle loop.
+// Отклик на событие: «Лёд» спокойный — без вспышек, прогресс всегда 1. Оставлен ради общих мест вызова.
 export component MotionState inherits Rectangle {
     width: 0px; height: 0px;
     in property <string> event;
-    property <bool> ready: true;
-    out property <float> progress: !Theme.signal || !Theme.animated || ready ? 1 : 0;
-    animate progress { duration: root.ready && Theme.signal ? Theme.normal * 1.5 : 0ms; easing: ease-out; }
-    public function restart() { if Theme.signal && Theme.animated { ready = false; } }
-    changed event => { root.restart(); }
-    init => { root.restart(); }
-    Timer { interval: 16ms; running: !root.ready; triggered => { root.ready = true; } }
+    out property <float> progress: 1;
+    public function restart() { }
 }
 export component FeedbackText inherits Text {
     feedback := MotionState { event: root.text; }
@@ -62,9 +57,6 @@ export component Card inherits Rectangle {
     border-radius: Theme.radius;
     border-width: 1px;
     border-color: Theme.card-stroke;
-    drop-shadow-blur: Theme.simple ? 0px : 8px;
-    drop-shadow-offset-y: 2px;
-    drop-shadow-color: Theme.card-shadow;
 }
 
 export component Link inherits Text {
@@ -114,7 +106,7 @@ export component Segmented inherits Rectangle {
         width: root.segment-width;
         height: root.height - 6px;
         border-radius: Theme.radius-control;
-        background: Theme.accent;
+        background: Theme.button;
         animate x { duration: Theme.normal; easing: cubic-bezier(0, 0, 0, 1); }
     }
 
@@ -131,7 +123,7 @@ export component Segmented inherits Rectangle {
         property <bool> off: i < root.disabled.length && root.disabled[i];
         Text {
             text: option;
-            color: i == root.selected ? Theme.on-accent : off ? Theme.tertiary : Theme.text;
+            color: i == root.selected ? Theme.on-button : off ? Theme.tertiary : Theme.text;
             font-family: Theme.font;
             font-size: Theme.body;
             font-weight: i == root.selected ? 600 : 400;
@@ -304,7 +296,7 @@ export component Toggle inherits Rectangle {
     height: 20px;
     border-radius: 10px;
     // a disabled switch that is on is grey, not pale blue: pale blue read as "on and working"
-    background: on ? (enabled ? Theme.accent : Theme.strong-stroke) : Theme.control;
+    background: on ? (enabled ? Theme.button : Theme.strong-stroke) : Theme.control;
     border-width: on ? 0 : 1px;
     border-color: Theme.strong-stroke;
     animate background { duration: Theme.quick; }
@@ -316,7 +308,7 @@ export component Toggle inherits Rectangle {
         x: root.on ? root.width - self.width - 4px : 4px;
         y: (root.height - self.height) / 2;
         border-radius: self.height / 2;
-        background: root.on ? Theme.on-accent : Theme.strong-stroke;
+        background: root.on ? Theme.on-button : Theme.strong-stroke;
         animate x, width { duration: Theme.quick; easing: ease-out; }
     }
     area := TouchArea {
@@ -434,6 +426,7 @@ export component Button inherits Rectangle {
     in property <bool> primary;
     in property <bool> enabled: true;
     in property <string> glyph; // optional Segoe Fluent icon before the text
+    in property <image> icon; // или линейный значок из Glyphs
     in property <bool> shield; // нужны права администратора: щит UAC перед текстом
     // идёт действие кнопки: она остаётся «нажатой» и крутит значок, повторно не нажать
     in property <bool> busy;
@@ -445,16 +438,12 @@ export component Button inherits Rectangle {
     accessible-enabled: enabled && !busy;
     accessible-action-default => { if enabled && !busy { clicked(); } }
     border-radius: Theme.radius-control;
-    background: primary ? (area.pressed || busy ? Theme.accent-hover : Theme.accent) : area.pressed || busy ? Theme.subtle-pressed : area.has-hover ? Theme.subtle : Theme.control;
+    background: primary ? (area.pressed || busy ? Theme.button.darker(0.1) : area.has-hover ? Theme.button-hover : Theme.button) : area.pressed || busy ? Theme.subtle-pressed : area.has-hover ? Theme.subtle : Theme.control;
     border-width: primary ? 0 : 1px;
     border-color: Theme.control-stroke;
     opacity: enabled || busy ? 1 : 0.45;
     animate background { duration: Theme.quick; }
-    property <length> press-offset: Theme.signal && (area.pressed || busy) ? 3px : 0px;
-    animate press-offset { duration: Theme.quick / 2; easing: ease-out; }
     row := HorizontalLayout {
-        padding-top: root.press-offset;
-
         alignment: center;
         spacing: 8px;
         if root.shield && Theme.shield.width > 0: Image {
@@ -465,23 +454,30 @@ export component Button inherits Rectangle {
         }
         if root.busy: Image {
             source: Glyphs.refresh;
-            colorize: root.primary ? Theme.on-accent : Theme.text;
+            colorize: root.primary ? Theme.on-button : Theme.text;
             width: 16px;
             height: 16px;
             y: (parent.height - self.height) / 2;
             // крутится, пока идёт действие; «без движения» в «Оформлении» — стоит на месте
             transform-rotation: Theme.animated ? mod(animation-tick() / 1ms * 0.36, 360) * 1deg : 0deg;
         }
-        if !root.busy && (root.glyph != "" || (root.shield && Theme.shield.width == 0)): Text {
+        if !root.busy && root.icon.width > 0: Image {
+            source: root.icon;
+            colorize: root.primary ? Theme.on-button : Theme.text;
+            width: 16px;
+            height: 16px;
+            y: (parent.height - self.height) / 2;
+        }
+        if !root.busy && root.icon.width == 0 && (root.glyph != "" || (root.shield && Theme.shield.width == 0)): Text {
             text: root.glyph != "" ? root.glyph : "\u{EA18}";
-            color: root.primary ? Theme.on-accent : Theme.text;
+            color: root.primary ? Theme.on-button : Theme.text;
             font-family: Theme.icons;
             font-size: 14px;
             vertical-alignment: center;
         }
         Text {
             text: root.text;
-            color: root.primary ? Theme.on-accent : Theme.text;
+            color: root.primary ? Theme.on-button : Theme.text;
             font-family: Theme.font;
             font-size: Theme.body;
             font-weight: root.primary ? 600 : 400;
@@ -550,12 +546,12 @@ export component Check inherits Rectangle {
         border-radius: 4px;
         border-width: root.on || root.partial ? 0 : 1px;
         border-color: Theme.strong-stroke;
-        background: root.on || root.partial ? (area.has-hover ? Theme.accent-hover : Theme.accent) : area.has-hover ? Theme.subtle : Theme.control;
+        background: root.on || root.partial ? (area.has-hover ? Theme.button-hover : Theme.button) : area.has-hover ? Theme.subtle : Theme.control;
         Text {
             text: root.on ? "\u{E73E}" : root.partial ? "\u{E738}" : "";
             font-family: Theme.icons;
             font-size: 12px;
-            color: Theme.on-accent;
+            color: Theme.on-button;
             horizontal-alignment: center;
             vertical-alignment: center;
         }

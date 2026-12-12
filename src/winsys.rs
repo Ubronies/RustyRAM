@@ -144,18 +144,41 @@ pub fn in_admin_group() -> bool {
 
 /// Щит UAC из самой Windows (тот, что на кнопках «нужны права администратора»): (сторона, RGBA).
 pub fn shield_rgba() -> Option<(u32, Vec<u8>)> {
-    use windows_sys::Win32::Graphics::Gdi::*;
     use windows_sys::Win32::UI::Shell::{SHGSI_ICON, SHGetStockIconInfo, SHSTOCKICONINFO, SIID_SHIELD};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
-    // SAFETY: структуры с размерами; значок, битмапы и DC освобождаем сами
+    // SAFETY: структура с размером; значок отдаём icon_rgba, она его и уничтожит
     unsafe {
         let mut si: SHSTOCKICONINFO = std::mem::zeroed();
         si.cbSize = size_of::<SHSTOCKICONINFO>() as u32;
         // большой (32 px): Slint уменьшит сам, на 150 % и 200 % останется чётким
         if SHGetStockIconInfo(SIID_SHIELD, SHGSI_ICON, &mut si) != 0 || si.hIcon.is_null() { return None; }
+        icon_rgba(si.hIcon)
+    }
+}
+
+/// Значок программы по пути к exe (большой, 32 px), как в Проводнике; нет — None.
+pub fn file_icon_rgba(path: &str) -> Option<(u32, Vec<u8>)> {
+    use windows_sys::Win32::UI::Shell::{SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGetFileInfoW};
+    let w = wide(path);
+    // SAFETY: строка с нулём, выходная структура нужного размера; значок отдаём icon_rgba.
+    // SHGetFileInfo без COM в потоке молча не находит значки: включаем (уже включён — ничего не меняет)
+    unsafe {
+        windows_sys::Win32::System::Com::CoInitializeEx(std::ptr::null(), windows_sys::Win32::System::Com::COINIT_APARTMENTTHREADED as u32);
+        let mut fi: SHFILEINFOW = std::mem::zeroed();
+        if SHGetFileInfoW(w.as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON) == 0 || fi.hIcon.is_null() { return None; }
+        icon_rgba(fi.hIcon)
+    }
+}
+
+/// HICON → RGBA (сторона, пиксели); значок уничтожает.
+/// SAFETY: `icon` — живой значок, принадлежит нам.
+unsafe fn icon_rgba(icon: windows_sys::Win32::UI::WindowsAndMessaging::HICON) -> Option<(u32, Vec<u8>)> {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
+    // SAFETY: значок, битмапы и DC освобождаем сами
+    unsafe {
         let mut ii: ICONINFO = std::mem::zeroed();
-        let got = GetIconInfo(si.hIcon, &mut ii) != 0;
-        DestroyIcon(si.hIcon);
+        let got = GetIconInfo(icon, &mut ii) != 0;
+        DestroyIcon(icon);
         if !got { return None; }
         let mut bm: BITMAP = std::mem::zeroed();
         GetObjectW(ii.hbmColor, size_of::<BITMAP>() as i32, (&mut bm as *mut BITMAP).cast());
@@ -173,6 +196,8 @@ pub fn shield_rgba() -> Option<(u32, Vec<u8>)> {
         DeleteObject(ii.hbmMask);
         if side == 0 || rows as u32 != side { return None; }
         px.chunks_mut(4).for_each(|p| p.swap(0, 2)); // BGRA → RGBA
+        // старые значки без альфа-канала: иначе были бы целиком прозрачными
+        if px.chunks(4).all(|p| p[3] == 0) { px.chunks_mut(4).for_each(|p| p[3] = 255); }
         Some((side, px))
     }
 }
@@ -187,5 +212,12 @@ mod tests {
         assert!(side >= 16 && px.len() == (side * side * 4) as usize);
         assert!(px.chunks(4).any(|p| p[3] > 0), "значок не пустой");
         assert!(px.chunks(4).any(|p| p[3] == 0), "у значка прозрачный фон");
+    }
+
+    #[test]
+    fn exe_icon_loads() {
+        let exe = std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into()) + r"\explorer.exe";
+        let (side, px) = file_icon_rgba(&exe).expect("у Проводника есть значок");
+        assert!(side >= 16 && px.chunks(4).any(|p| p[3] > 0));
     }
 }

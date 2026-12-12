@@ -26,15 +26,11 @@ pub(crate) fn show(threshold: u32, can_install: bool) -> bool {
         .with(|a| a.borrow().as_ref().map(|a| a.borrow().settings.appearance))
         .unwrap_or_default();
     let (icon, work, scale) = crate::popup::anchor();
-    let natural_height = (if pref.simple { 365.0_f32 } else { 410.0 })
-        + if can_install {
-            if pref.simple { 51.0 } else { 61.0 }
-        } else {
-            0.0
-        };
+    // как menu-height в tray.slint
+    let natural_height = 372.0_f32 + if can_install { 42.0 } else { 0.0 };
     let height = natural_height.min(((work.bottom - work.top - 24) as f32 / scale).max(120.0));
     let physical = (
-        (344.0 * scale).round() as i32,
+        (300.0 * scale).round() as i32,
         (height * scale).round() as i32,
     );
     let (x, y) = rustyram::trayicon::place(icon, work, physical);

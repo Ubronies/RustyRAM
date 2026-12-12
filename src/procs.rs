@@ -2,7 +2,7 @@
 
 #[derive(Debug, Clone, PartialEq)]
 /// `private` — всего выделено программе (её собственная память), `ws` — сколько из этого сейчас в ОЗУ.
-pub struct Proc { pub pid: u32, pub name: String, pub private: u64, pub ws: u64 }
+pub struct Proc { pub pid: u32, pub name: String, pub private: u64, pub ws: u64, /** полный путь к exe — для значка */ pub path: String }
 
 impl Proc {
     /// Выделено, но не в ОЗУ: выгружено в подкачку (или ещё ни разу не тронуто — отличить нельзя).
@@ -31,7 +31,7 @@ pub fn own() -> Vec<Proc> {
             let path = String::from_utf16_lossy(&buf[..n as usize]);
             let name = path.rsplit('\\').next().unwrap_or(&path).to_string();
             let ws = if c.PrivateWorkingSetSize > 0 { c.PrivateWorkingSetSize } else { c.WorkingSetSize.min(c.PrivateUsage) };
-            v.push(Proc { pid, name, private: c.PrivateUsage as u64, ws: ws as u64 });
+            v.push(Proc { pid, name, private: c.PrivateUsage as u64, ws: ws as u64, path });
         }
     });
     v
@@ -49,7 +49,7 @@ pub fn top(v: &[Proc], n: usize) -> Vec<Proc> {
 mod tests {
     use super::*;
 
-    fn p(pid: u32, private: u64) -> Proc { Proc { pid, name: format!("p{pid}.exe"), private, ws: 0 } }
+    fn p(pid: u32, private: u64) -> Proc { Proc { pid, name: format!("p{pid}.exe"), private, ws: 0, path: String::new() } }
 
     #[test]
     fn top_sorts_by_private() {

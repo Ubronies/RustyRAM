@@ -1,12 +1,12 @@
-// Поп-ап над треем, как у часов Windows: сколько памяти занято, график за час, кто её ест,
-// состояние службы и одна большая кнопка «Очистить».
+// Поп-ап над треем, как у часов Windows: сколько памяти занято, шкала-планка, график за час,
+// кто её ест, состояние службы и одна большая кнопка «Очистить».
 import { Glyphs } from "glyphs.slint";
-import { GlyphTool } from "visuals.slint";
+import { GlyphTool, Glyph, AppIcon, RamGauge, GaugeLegend, HourChart } from "visuals.slint";
 import { Theme } from "theme.slint";
-import { Caption, Label, MotionState, FeedbackText, Button, IconButton, Link, Bar } from "controls.slint";
+import { Caption, Label, FeedbackText, Button, IconButton, Pill } from "controls.slint";
 
 // mb — сколько программа держит в ОЗУ сейчас; badge — итог «Поджать» на несколько секунд
-export struct ProcRow { pid: int, name: string, mb: string, badge: string, badge-ok: bool }
+export struct ProcRow { pid: int, name: string, mb: string, badge: string, badge-ok: bool, leak: bool, icon: image }
 
 export component Popup inherits Window {
     title: "RustyRAM";
@@ -17,13 +17,17 @@ export component Popup inherits Window {
     background: Theme.card;
     default-font-family: Theme.font;
     width: 392px;
-    in property <length> fit-height: 560px;
-    height: min(560px, fit-height);
+    in property <length> fit-height: 600px;
+    height: min(600px, fit-height);
 
     in property <int> pct;
     in property <string> used; // «10,1 из 16 ГБ»
     in property <int> level; // 0 — норма, 1 — много, 2 — почти кончилась
-    in property <string> line; // контуры графика в рамке 308 × 64 (= размер графика)
+    in property <float> cache; // доля кэша Windows от всей памяти
+    in property <string> used-gb;
+    in property <string> cache-gb;
+    in property <string> free-gb;
+    in property <string> line; // контуры графика в рамке 308 × 64
     in property <string> area;
     in property <[ProcRow]> procs;
     // 0 — проверяю, 1 — работает, 2 — не установлена, 3 — устарела, 4 — не отвечает, 5 — устанавливаю, 6 — новее программы
@@ -39,11 +43,7 @@ export component Popup inherits Window {
     callback install();
     callback dismiss();
 
-    property <color> tint: level == 2 ? Theme.red : level == 1 ? Theme.orange : Theme.accent;
-
-    entry := MotionState {}
-    result := MotionState { event: root.freed + root.freed-ago + (root.busy ? "busy" : "idle"); }
-    public function reveal() { entry.restart(); }
+    public function reveal() { }
     forward-focus: keys;
     keys := FocusScope {
         key-pressed(e) => {
@@ -55,90 +55,49 @@ export component Popup inherits Window {
         content-width: self.width;
         content-height: max(content.preferred-height, self.height);
         content := VerticalLayout {
-            opacity: 0.4 + entry.progress * 0.6;
             width: viewport.width;
             height: viewport.content-height;
-            padding: 16px;
-            spacing: 12px;
+            padding: 18px;
+            padding-top: 12px;
+            spacing: 10px;
 
             HorizontalLayout {
-                height: 34px; spacing: 10px;
-                Image { source: Glyphs.mark; width: 30px; height: 30px; }
-                Label { text: "RustyRAM"; font-weight: 600; horizontal-stretch: 1; }
+                height: 32px; spacing: 10px;
+                Image { source: Glyphs.mark; width: 24px; height: 24px; y: (parent.height - self.height) / 2; image-rendering: pixelated; }
+                Label { text: "RustyRAM"; font-weight: 600; font-size: 15px; horizontal-stretch: 1; }
                 GlyphTool { icon: Glyphs.settings; label: "Настройки"; clicked => { root.settings(); } }
-                Button { text: "×"; clicked => { root.dismiss(); } }
+                IconButton { glyph: "\u{E711}"; label: "Закрыть"; clicked => { root.dismiss(); } }
             }
-            HorizontalLayout {
-                spacing: 8px;
-                VerticalLayout {
-                    spacing: 0px;
-                    Text {
-                        text: "\{root.pct} %";
-                        color: Theme.text;
-                        font-family: Theme.display-font;
-                        font-size: 34px;
-                        font-weight: 600;
-                    }
-                    Caption { text: "Занято \{root.used}"; }
-                }
-                Rectangle { horizontal-stretch: 1; }
-                if !Theme.simple: Rectangle {
-                    width: 68px;
-                    Image { source: Glyphs.memory; width: 58px; height: 58px;
-                        x: Theme.signal && chip-hover.has-hover ? 3px : 5px;
-                        y: Theme.signal && chip-hover.has-hover ? 0px : 4px;
-                        animate x,y { duration: Theme.quick; easing: ease-out; }
-                    }
-                    if Theme.signal: Rectangle {
-                        width: 60px; height: 60px; x: 4px; y: 3px; border-radius: 12px;
-                        border-width: 1px; border-color: Theme.accent.with-alpha(chip-hover.has-hover ? 0.6 : 0.2);
-                        animate border-color { duration: Theme.quick; }
-                    }
-                    chip-hover := TouchArea {}
-                }
-            }
-
-            Bar { value: root.pct / 100; tint: root.tint; }
-
             VerticalLayout {
-                height: 84px;
-                spacing: 4px;
-                Caption { text: "За последний час"; }
-                Rectangle {
-                    height: 64px;
-                    border-radius: Theme.radius-control;
-                    background: Theme.subtle;
-                    clip: true;
-                    Path {
-                        width: parent.width;
-                        height: parent.height;
-                        viewbox-width: 308;
-                        viewbox-height: 64;
-                        commands: root.area;
-                        fill: root.tint.with-alpha(0.18);
-                        stroke-width: 0px;
-                    }
-                    Path {
-                        width: parent.width;
-                        height: parent.height;
-                        viewbox-width: 308;
-                        viewbox-height: 64;
-                        commands: root.line;
-                        stroke: root.tint;
-                        fill: transparent;
-                        stroke-width: 1.5px;
-                    }
-                }
-            }
-
-            VerticalLayout {
-                height: 20px + root.procs.length * 28px;
                 spacing: 0px;
-                Caption { text: "Больше всего памяти у ваших программ"; }
+                Text {
+                    text: "\{root.pct} %";
+                    color: root.level == 2 ? Theme.red : Theme.text;
+                    font-family: Theme.display-font;
+                    font-size: 44px;
+                    font-weight: 300;
+                }
+                Caption { text: "Занято \{root.used}"; font-size: 13px; }
+            }
+
+            RamGauge { used: root.pct / 100; cache: root.cache; }
+            GaugeLegend { used: root.used-gb; cache: root.cache-gb; free: root.free-gb; spacing: 12px; }
+
+            VerticalLayout {
+                spacing: 6px;
+                Caption { text: "За последний час"; }
+                HourChart { height: 48px; line: root.line; area: root.area; }
+            }
+
+            VerticalLayout {
+                spacing: 2px;
+                Label { text: "Больше всего памяти у ваших программ"; font-weight: 600; height: 22px; }
                 for p in root.procs: HorizontalLayout {
-                    height: 28px;
+                    height: 30px;
                     spacing: 8px;
+                    VerticalLayout { alignment: center; AppIcon { source: p.icon; width: 18px; height: 18px; } }
                     Label { text: p.name; overflow: elide; horizontal-stretch: 1; }
+                    if p.leak: VerticalLayout { alignment: center; Pill { text: "↑ растёт"; tint: Theme.orange; } }
                     if p.badge != "": FeedbackText {
                         text: p.badge;
                         color: p.badge-ok ? Theme.green : Theme.orange;
@@ -146,13 +105,8 @@ export component Popup inherits Window {
                         font-weight: 600;
                         vertical-alignment: center;
                     }
-                    Caption { text: p.mb; vertical-alignment: center; wrap: no-wrap; horizontal-alignment: right; min-width: 52px; }
-                    Link {
-                        text: "Поджать";
-                        font-size: Theme.caption;
-                        vertical-alignment: center;
-                        clicked => { root.trim(p.pid); }
-                    }
+                    Label { text: p.mb; wrap: no-wrap; horizontal-alignment: right; min-width: 56px; }
+                    VerticalLayout { alignment: center; Button { text: "Поджать"; height: 26px; clicked => { root.trim(p.pid); } } }
                 }
             }
 
@@ -162,28 +116,28 @@ export component Popup inherits Window {
             if root.freed != "": Rectangle {
                 height: 36px;
                 border-radius: Theme.radius-control;
-                background: Theme.signal ? Theme.accent.with-alpha(0.06 + 0.15 * (1 - result.progress)) : Theme.subtle;
+                background: Theme.green.with-alpha(0.1);
                 HorizontalLayout {
                     padding-left: 10px;
                     padding-right: 10px;
                     spacing: 8px;
-                    Text { text: "\u{E73E}"; font-family: Theme.icons; font-size: 14px; color: Theme.green; vertical-alignment: center; }
-                    Label { text: "Освобождено " + root.freed; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                    VerticalLayout { alignment: center; Image { source: Glyphs.mark-spark; width: 20px; height: 20px; image-rendering: pixelated; } }
+                    Label { text: "Освобождено " + root.freed; font-weight: 600; color: Theme.green; horizontal-stretch: 1; }
                     Caption { text: root.freed-ago; vertical-alignment: center; wrap: no-wrap; }
                 }
             }
 
             HorizontalLayout {
                 spacing: 8px;
-                height: 32px;
+                height: 28px;
                 Rectangle {
                     y: (parent.height - self.height) / 2;
-                    width: 8px;
-                    height: 8px;
-                    border-radius: 4px;
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 5px;
                     background: Theme.svc-color(root.svc);
                 }
-                Caption {
+                Label {
                     vertical-alignment: center;
                     wrap: no-wrap;
                     horizontal-stretch: 1;
@@ -194,20 +148,22 @@ export component Popup inherits Window {
                 }
                 if root.svc == 2 || root.svc == 3 || root.svc == 7: Button {
                     shield: true;
+                    height: 28px;
                     text: root.svc == 2 ? "Установить" : root.svc == 7 ? "Запустить" : "Обновить";
                     clicked => { root.install(); }
                 }
             }
 
             Button {
-                height: 36px;
+                height: 42px;
                 primary: true;
+                icon: Glyphs.clean;
                 text: root.busy ? "Очищаю…" : "Очистить";
                 busy: root.busy;
                 clicked => { root.clean(); }
             }
 
-            Caption {
+            if root.note != "": Caption {
                 height: 16px;
                 text: root.note;
                 horizontal-alignment: center;
@@ -222,6 +178,6 @@ export component Popup inherits Window {
     Rectangle {
         border-width: 1px;
         border-color: Theme.card-stroke;
-        border-radius: Theme.radius;
+        border-radius: 12px;
     }
 }

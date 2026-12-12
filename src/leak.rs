@@ -52,7 +52,7 @@ impl Tracker {
 mod tests {
     use super::*;
 
-    fn p(pid: u32, mb: u64) -> Proc { Proc { pid, name: "app.exe".into(), private: mb * MB, ws: 0 } }
+    fn p(pid: u32, mb: u64) -> Proc { Proc { pid, name: "app.exe".into(), private: mb * MB, ws: 0, path: String::new() } }
 
     /// Минута за минутой: `f(i)` — МБ на i-й минуте. Все предупреждения.
     fn run(t: &mut Tracker, from_min: u64, mins: u64, f: impl Fn(u64) -> u64) -> Vec<Suspect> {
