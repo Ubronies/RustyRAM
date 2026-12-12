@@ -157,7 +157,10 @@ pub fn update_system() -> Result<(), String> {
     let bytes = update::https_get(&url, |_, _| {})?;
     update::verify(&bytes, &digest)?;
     put_exe(&bytes)?;
-    after_new_exe()
+    // службу, ярлыки и «Приложения» регистрирует уже новая версия: у этой (старой) свой номер версии и свой код.
+    // Права у неё наши — она запускается от этого же процесса с правами администратора.
+    let st = Command::new(installed_exe()).arg(INSTALL_ARG).status().map_err(|e| format!("новая версия не запустилась: {e}"))?;
+    if st.success() { Ok(()) } else { Err(format!("новая версия не зарегистрировалась: {st}")) }
 }
 
 /// Exe обновился: служба — на новый, ярлыки и «Приложения» — с новой версией, задача «без UAC» — на Program Files.
