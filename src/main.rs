@@ -8,6 +8,8 @@ mod install;
 mod popup;
 mod settings_ui;
 mod tray;
+mod tray_design;
+mod appearance;
 #[cfg(test)]
 mod test_ui;
 

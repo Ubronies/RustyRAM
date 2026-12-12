@@ -1,0 +1,15 @@
+import { Theme } from "theme.slint";
+export component FocusRing inherits Rectangle {
+    in property <bool> show;
+    border-radius: Theme.radius-control;
+    border-width: show ? 2px : 0px;
+    border-color: Theme.accent;
+}
+export component KeyPress inherits FocusScope {
+    callback activate();
+    focus-on-click: false;
+    key-pressed(e) => {
+        if root.enabled && (e.text == Key.Return || e.text == Key.Space) { root.activate(); return accept; }
+        reject
+    }
+}

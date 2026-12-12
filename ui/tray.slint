@@ -1,0 +1,87 @@
+import { KeyPress, FocusRing } from "a11y.slint";
+import { Theme } from "theme.slint";
+import { Glyphs } from "glyphs.slint";
+import { Glyph } from "visuals.slint";
+import { Caption, Label, MotionState, ComboBox } from "controls.slint";
+
+component TrayAction inherits Rectangle {
+    in property <string> title; in property <string> detail; in property <image> icon;
+    in property <bool> primary; in property <bool> danger; callback clicked();
+    height: Theme.simple ? 44px : 54px;
+    border-radius: Theme.radius-control;
+    background: primary ? Theme.accent.with-alpha(t.has-hover ? 0.19 : 0.12) : t.has-hover ? (danger ? Theme.red.with-alpha(0.1) : Theme.subtle-pressed) : transparent;
+    animate background { duration: Theme.quick; }
+    accessible-role: button; accessible-label: title; accessible-description: detail;
+    accessible-action-default => { root.clicked(); }
+    if Theme.signal: Rectangle {
+        width: 3px;
+        height: t.has-hover || key.has-focus ? parent.height - 14px : 0px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 2px;
+        background: root.danger ? Theme.red : Theme.accent;
+        animate height, y { duration: Theme.quick; easing: ease-out; }
+    }
+    HorizontalLayout {
+        padding-left: Theme.signal && (t.has-hover || key.has-focus) ? 16px : 12px;
+        animate padding-left { duration: Theme.quick; easing: ease-out; }
+        padding-right: 12px; spacing: 12px;
+        VerticalLayout { alignment: center; Glyph { source: root.icon; } }
+        VerticalLayout { alignment: center; spacing: 3px;
+            Text { text: root.title; color: root.danger ? Theme.red : root.primary ? Theme.accent : Theme.text; font-size: 13px; font-weight: root.primary ? 600 : 400; }
+            if !Theme.simple: Text { text: root.detail; color: Theme.secondary; font-size: 11px; }
+        }
+    }
+    t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    key := KeyPress { activate => { root.clicked(); } }
+    FocusRing { show: key.has-focus; }
+}
+export component TrayMenu inherits Window {
+    title: "RustyRAM — меню трея"; icon: Glyphs.mark;
+    no-frame: true; always-on-top: true;
+    width: 344px;
+    in property <length> fit-height: 600px;
+    property <length> menu-height: (Theme.simple ? 365px : 410px) + (can-install ? (Theme.simple ? 51px : 61px) : 0px);
+    height: min(root.menu-height, root.fit-height);
+    background: Theme.card; default-font-family: Theme.font;
+    in property <int> pct;
+    in property <string> version;
+    in property <[string]> thresholds;
+    in property <int> threshold-index;
+    in property <bool> can-install;
+    callback action(int); callback threshold(int); callback dismiss();
+    entry := MotionState {}
+    public function reveal() { entry.restart(); }
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(e) => {if e.text == Key.Escape {root.dismiss();return accept;}reject}
+        tray-view := Flickable {
+        content-width: self.width;
+        content-height: root.menu-height;
+        VerticalLayout {
+            opacity: 0.4 + entry.progress * 0.6;
+            width: tray-view.width;
+            height: tray-view.content-height;
+            padding: 12px; spacing: 7px;
+            HorizontalLayout {
+                height: 52px; spacing: 12px; padding-left: 6px;
+                Image { source: Glyphs.mark; width: 40px; height: 40px; }
+                VerticalLayout { alignment: center; Label { text: "RustyRAM"; font-size: 18px; font-weight: 600; } Caption { text: "\{root.pct} % ОЗУ · " + root.version; } }
+            }
+            TrayAction { title: "Очистить память"; detail: Theme.preview ? "Демо · без реальной очистки" : "Использовать выбранные области"; icon: Glyphs.clean; primary: true; clicked => { root.action(1); } }
+            TrayAction { title: "Открыть RustyRAM"; detail: "Обзор, процессы и настройки"; icon: Glyphs.dashboard; clicked => { root.action(2); } }
+            Rectangle { height: 1px; background: Theme.separator; }
+            VerticalLayout {
+                padding-left: 12px; padding-right: 12px; spacing: 6px;
+                Caption { text: "Автоочистка при использовании"; }
+                ComboBox { accessible-label: "Порог автоочистки"; options: root.thresholds; selected: root.threshold-index; chosen(i) => {root.threshold(i);} }
+            }
+            TrayAction { title: "Проверить обновления"; detail: "Проверить наличие новой версии"; icon: Glyphs.download; clicked => { root.action(3); } }
+            if root.can-install: TrayAction { title: "Установить в «Пуск»"; detail: "Потребуется подтверждение прав"; icon: Glyphs.shield; clicked => {root.action(4);} }
+            Rectangle { vertical-stretch: 1; }
+            Rectangle { height: 1px; background: Theme.separator; }
+            TrayAction { title: "Выйти из RustyRAM"; detail: "Завершить работу приложения"; icon: Glyphs.power; danger: true; clicked => { root.action(5); } }
+        }
+        }
+    }
+    Rectangle { border-width: 1px; border-color: Theme.card-stroke; border-radius: Theme.radius; }
+}

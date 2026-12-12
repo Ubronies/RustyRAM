@@ -1,7 +1,10 @@
+import { KeyPress, FocusRing } from "a11y.slint";
 // Окно настроек в стиле Windows 11: меню слева, карточки справа. Всё применяется сразу, без «Сохранить».
 import { ScrollView } from "std-widgets.slint";
+import { Glyphs } from "glyphs.slint";
+import { Glyph, MemoryHero, AppearancePage, StatCard } from "visuals.slint";
 import { Theme } from "theme.slint";
-import { Label, Caption, Heading, Card, Toggle, Check, Button, Segmented, Link, Bar, ComboBox, Pill } from "controls.slint";
+import { Label, Caption, Heading, MotionState, FeedbackText, Card, Toggle, Check, Button, Segmented, Link, Bar, ComboBox, Pill } from "controls.slint";
 
 // tier: 0 — безопасно, 1 — заметно, 2 — будут тормоза; locked — без службы или прав не почистить
 export struct AreaRow { title: string, text: string, checked: bool, locked: bool, hint: string, tier: int }
@@ -85,23 +88,31 @@ export global Cfg {
 }
 
 component NavItem inherits Rectangle {
-    in property <string> glyph;
+    in property <image> icon;
     in property <string> text;
     in property <bool> selected;
     callback clicked();
-    height: 36px;
+    height: 42px;
     border-radius: Theme.radius-control;
-    background: selected ? Theme.selected : t.has-hover ? Theme.subtle : transparent;
+    background: selected ? Theme.selected : t.pressed ? Theme.subtle-pressed : t.has-hover ? Theme.subtle : transparent;
+    animate background { duration: Theme.quick; }
     accessible-role: button;
     accessible-label: text;
-    Rectangle { x: 0; width: 3px; height: selected ? 16px : 0; border-radius: 1.5px; background: Theme.accent; }
+    accessible-action-default => { root.clicked(); }
+    Rectangle { x: 0; width: 3px; height: selected ? (Theme.signal ? 24px : 16px) : 0px;
+        y: (parent.height - self.height) / 2; border-radius: 1.5px; background: Theme.accent;
+        animate height, y { duration: Theme.normal; easing: ease-out; }
+    }
     HorizontalLayout {
-        padding-left: 14px;
+        padding-left: Theme.signal && root.selected ? 18px : 14px;
+        animate padding-left { duration: Theme.normal; easing: ease-out; }
         spacing: 12px;
-        Text { text: glyph; font-family: Theme.icons; font-size: 16px; color: Theme.text; vertical-alignment: center; width: 18px; }
+        VerticalLayout { alignment: center; Glyph { source: root.icon; } }
         Label { text: root.text; }
     }
     t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    key := KeyPress { activate => { root.clicked(); } }
+    FocusRing { show: key.has-focus; }
 }
 
 // Строка карточки: заголовок, пояснение и элемент управления справа.
@@ -114,8 +125,11 @@ component Row inherits Rectangle {
     // Slint не растит строку под перенесённый текст внутри карточки: меряем сами по настоящей ширине колонки
     min-height: max(56px, tl.preferred-height + (root.hint != "" ? m.preferred-height + 2px : 0px) + 20px);
     m := Caption { text: root.hint; visible: false; x: 0; y: 0; width: tc.width; }
+    row-feedback := MotionState { event: root.title + root.hint; }
+
     HorizontalLayout {
-        padding-left: 16px + root.indent;
+        opacity: 0.6 + 0.4 * row-feedback.progress;
+        padding-left: 16px + root.indent + 8px * (1 - row-feedback.progress);
         padding-right: 16px;
         padding-top: 10px;
         padding-bottom: 10px;
@@ -197,66 +211,27 @@ component HotkeyBox inherits Rectangle {
     }
 }
 
-component Meter inherits VerticalLayout {
-    in property <string> title;
-    in property <string> value;
-    in property <float> share;
-    in property <string> hint;
-    padding: 16px;
-    spacing: 8px;
-    HorizontalLayout {
-        Label { text: root.title; horizontal-stretch: 1; }
-        Label { text: root.value; font-weight: 600; }
-    }
-    Bar { value: root.share; tint: root.share >= 0.9 ? Theme.red : root.share >= 0.8 ? Theme.orange : Theme.accent; }
-    if root.hint != "": Caption { text: root.hint; }
-}
-
 component OverviewPage inherits VerticalLayout {
-    spacing: 8px;
-    // часть функций закрыта: служба нам не помогает, а своих прав нет
-    if !Cfg.elevated && !(Cfg.svc == 1 && Cfg.admin): Card {
+    spacing: 12px;
+    MemoryHero { used: Cfg.ram; detail: Cfg.ram-text; busy: Cfg.busy; }
+    HorizontalLayout {
+        spacing: 12px;
+        StatCard { horizontal-stretch: 1; title: "Выделено / предел"; value: Cfg.commit-text; share: Cfg.commit; icon: Glyphs.memory; hint: "Запросы программ к Windows"; }
+        StatCard { horizontal-stretch: 1; title: "Файл подкачки"; value: Cfg.swap-text; share: Cfg.swap; icon: Glyphs.cache; hint: "Память на диске"; }
+        StatCard { horizontal-stretch: 1; title: "Системный кэш"; value: Cfg.cache-text; icon: Glyphs.folder; progress: false; hint: "Файлы под рукой у Windows"; }
+    }
+    Card { VerticalLayout {
         Row {
-            title: "Работаю без прав администратора";
-            hint: Cfg.svc == 1 ? "Служба делает только свою автоочистку. Чтобы чистить всё вручную, перезапустите программу с правами администратора."
-                : "Чищу только ваши программы. С правами администратора программа сама очистит и системную память — списки ожидания, кэш файлов.";
-            Button { shield: true; text: "Перезапустить от имени администратора"; clicked => { Cfg.restart-admin(); } }
+            title: Cfg.busy ? "Очищаю…" : Cfg.last-freed != "" ? "Освобождено " + Cfg.last-freed : "Освободить память";
+            hint: Cfg.clean-note != "" ? Cfg.clean-note : Cfg.last-freed != "" ? "Последняя очистка — " + Cfg.last-ago : "Будут очищены области, выбранные в разделе «Очистка».";
+            Button { primary: true; text: Cfg.busy ? "Очищаю…" : "Очистить"; busy: Cfg.busy; clicked => { Cfg.clean-now(); } }
         }
-    }
-    Card {
-        VerticalLayout {
-            Meter { title: "Физическая память"; value: Cfg.ram-text; share: Cfg.ram; }
-            Sep {}
-            Meter {
-                title: "Выделено / Предел";
-                value: Cfg.commit-text;
-                share: Cfg.commit;
-                hint: "Сколько памяти программы попросили у Windows, и сколько она может дать вместе с файлом подкачки.";
-            }
-            Sep {}
-            Meter {
-                title: "Файл подкачки";
-                value: Cfg.swap-text;
-                share: Cfg.swap;
-                hint: "Что Windows вынесла из ОЗУ на диск. Немного — нормально; растёт постоянно — памяти не хватает.";
-            }
-            Sep {}
-            Row { title: "Системный кэш"; hint: "Файлы, которые Windows держит в памяти на случай, если они снова понадобятся."; Label { text: Cfg.cache-text; font-weight: 600; } }
-        }
-    }
-    Card {
-        VerticalLayout {
-            Row {
-                title: Cfg.busy ? "Очищаю…" : Cfg.last-freed != "" ? "Освобождено " + Cfg.last-freed : "Очистить память";
-                hint: Cfg.clean-note != "" ? Cfg.clean-note : Cfg.last-freed != "" ? "Последняя очистка — " + Cfg.last-ago : "Чистит то, что выбрано в «Очистке».";
-                Button { primary: true; text: Cfg.busy ? "Очищаю…" : "Очистить"; enabled: !Cfg.busy; clicked => { Cfg.clean-now(); } }
-            }
-            Sep {}
-            Row {
-                title: "Всего освобождено";
-                hint: "За всё время работы RustyRAM на этом компьютере.";
-                Label { text: Cfg.freed-text; font-weight: 600; }
-            }
+        Sep {}
+        Row { title: "Всего освобождено"; hint: "За время работы RustyRAM на этом компьютере."; Label { text: Cfg.freed-text; font-weight: 600; } }
+    }}
+    if !Cfg.elevated && !(Cfg.svc == 1 && Cfg.admin): Card {
+        Row { title: "Работаю без прав администратора"; hint: "Доступны ваши программы. Системные области требуют подтверждения прав.";
+            Button { shield: true; text: "Запустить с правами"; clicked => { Cfg.restart-admin(); } }
         }
     }
 }
@@ -297,7 +272,7 @@ component ProcessesPage inherits VerticalLayout {
                         accessible-label: "Растёт уже час — похоже на утечку памяти";
                     }
                     if p.leak: Caption { text: "растёт"; color: Theme.orange; vertical-alignment: center; wrap: no-wrap; }
-                    if p.badge != "": Text {
+                    if p.badge != "": FeedbackText {
                         text: p.badge;
                         color: p.badge-ok ? Theme.green : Theme.orange;
                         font-size: Theme.caption;
@@ -317,6 +292,8 @@ component ProcessesPage inherits VerticalLayout {
 component CleaningPage inherits VerticalLayout {
     spacing: 8px;
     Card {
+        preset-feedback := MotionState { event: "\{Cfg.preset}"; }
+        border-color: Theme.signal ? Theme.accent.with-alpha(0.12 + 0.6 * (1 - preset-feedback.progress)) : Theme.card-stroke;
         Row {
             title: "Что чистить";
             hint: "Быстрая — только безопасное, программы остаются в памяти. Глубокая — ещё выгрузить ваши программы: освобождает больше, но свёрнутые на миг подтормаживают. Красное — только вручную, в «Своём наборе».";
@@ -537,12 +514,12 @@ component AboutPage inherits VerticalLayout {
                     width: 56px;
                     height: 56px;
                     Image {
-                        source: @image-url("assets/icon.svg");
+                        source: Glyphs.mark;
                         width: 56px;
                         height: 56px;
                         // нечётные щелчки — вправо, чётные — влево; седьмой — полный оборот
                         transform-rotation: root.egg ? 360deg : Math.mod(root.clicks, 2) == 1 ? 12deg : root.clicks > 0 ? -12deg : 0deg;
-                        animate transform-rotation { duration: root.egg ? 600ms : 120ms; easing: ease-out; }
+                        animate transform-rotation { duration: Theme.animated ? (root.egg ? 600ms : 120ms) : 0ms; easing: ease-out; }
                     }
                     TouchArea {
                         clicked => {
@@ -568,13 +545,13 @@ component AboutPage inherits VerticalLayout {
                 drop-shadow-color: #D48CD84d;
                 opacity: 0;
                 init => { self.opacity = 1; }
-                animate opacity { duration: 250ms; }
+                animate opacity { duration: Theme.normal; }
                 TouchArea { clicked => { root.egg = false; } }
                 HorizontalLayout {
                     padding-left: 14px;
                     padding-right: 14px;
                     spacing: 12px;
-                    Image { source: @image-url("assets/icon.svg"); width: 36px; height: 36px; y: (parent.height - self.height) / 2; colorize: white; }
+                    Image { source: Glyphs.mark; width: 36px; height: 36px; y: (parent.height - self.height) / 2; colorize: white; }
                     VerticalLayout {
                         alignment: center;
                         Text { text: "Амя!"; font-size: 16px; font-weight: 700; color: white; }
@@ -592,10 +569,10 @@ component AboutPage inherits VerticalLayout {
                     alignment: start;
                     // авторы — своими цветами; синий Rusty на тёмном фоне светлее, иначе не читается
                     Text { text: "Design by"; font-size: 12px; font-weight: 600; color: Theme.text; vertical-alignment: center; }
-                    Text { text: "Rusty"; font-size: 12px; font-weight: 600; color: Theme.dark ? #4a8bb5 : #2d6588; vertical-alignment: center; }
+                    Text { text: "Rusty"; font-size: 12px; font-weight: 600; color: Theme.accent; vertical-alignment: center; }
                     Text { text: "·"; font-size: 12px; color: Theme.tertiary; vertical-alignment: center; }
                     // часть Claude — в его оранжевом, с пиксельным крабиком
-                    Text { text: "Made with Claude"; font-size: 12px; font-weight: 600; color: #D97757; vertical-alignment: center; }
+                    Text { text: "Made with Claude"; font-size: 12px; font-weight: 600; color: Theme.orange; vertical-alignment: center; }
                     Image { source: @image-url("assets/crab.svg"); width: 16px; height: 12px; y: (parent.height - self.height) / 2; }
                 }
                 Link {
@@ -631,61 +608,103 @@ component AboutPage inherits VerticalLayout {
 }
 
 export component SettingsWindow inherits Window {
-    title: "RustyRAM — настройки";
-    icon: @image-url("assets/icon.ico");
-    // фиксированный размер: растягивать незачем, а полосы и колонки рассчитаны на эту ширину
-    width: 880px;
-    height: 640px;
-    // Mica видна сквозь прозрачный фон; без неё — своя подложка
+    title: "RustyRAM — " + (preview-mode ? "дизайн-превью" : "настройки");
+    icon: Glyphs.mark;
+    in property <length> fit-width: 1040px;
+    in property <length> fit-height: 740px;
+    width: min(1040px, fit-width);
+    height: min(740px, fit-height);
     in property <bool> mica;
-    background: mica ? transparent : Theme.backdrop;
+    background: Theme.backdrop;
     default-font-family: Theme.font;
     in-out property <int> page;
     callback page-changed(int);
-
-    HorizontalLayout {
-        VerticalLayout {
-            width: 240px;
-            padding: 12px;
-            spacing: 4px;
-            HorizontalLayout {
-                padding: 8px;
-                padding-bottom: 16px;
-                spacing: 10px;
-                Text { text: "\u{E964}"; font-family: Theme.icons; font-size: 24px; color: Theme.accent; vertical-alignment: center; }
-                Text { text: "RustyRAM"; color: Theme.text; font-family: Theme.display-font; font-size: Theme.display; font-weight: 600; }
-            }
-            for n[i] in [
-                { g: "\u{E9D9}", t: "Обзор" },
-                { g: "\u{E9F5}", t: "Процессы" },
-                { g: "\u{EC4A}", t: "Очистка" },
-                { g: "\u{E916}", t: "Автоочистка" },
-                { g: "\u{EA18}", t: "Служба" },
-                { g: "\u{E946}", t: "О программе" },
-            ]: NavItem {
-                glyph: n.g; text: n.t; selected: root.page == i;
-                clicked => { root.page = i; root.page-changed(i); }
-            }
-            Rectangle {}
-            Caption { text: "Версия " + Cfg.version; horizontal-alignment: left; }
-        }
-        ScrollView {
+    in property <bool> preview-mode: false;
+    callback preview-popup();
+    callback preview-tray();
+    callback preview-compact();
+    callback preview-scenario(int);
+    property <int> scenario;
+    property <bool> page-ready: true;
+    changed page => { root.page-ready = false; }
+    Timer { interval: 16ms; running: !root.page-ready; triggered => { root.page-ready = true; } }
+    property <float> page-progress: !Theme.animated || root.page-ready ? 1 : 0;
+    animate page-progress { duration: root.page-ready ? (Theme.signal ? Theme.normal : Theme.quick) : 0ms; }
+    VerticalLayout {
+        if root.preview-mode: Rectangle {
+            height: 88px;
+            background: Theme.card;
+            border-width: 1px; border-color: Theme.card-stroke;
             VerticalLayout {
-                padding: 24px;
-                padding-left: 12px;
-                spacing: 16px;
-                alignment: start;
-                Text {
-                    text: root.page == 0 ? "Обзор" : root.page == 1 ? "Процессы" : root.page == 2 ? "Очистка"
-                        : root.page == 3 ? "Автоочистка" : root.page == 4 ? "Служба" : "О программе";
-                    color: Theme.text; font-family: Theme.display-font; font-size: Theme.title; font-weight: 600;
+                padding: 10px; padding-left: 18px; spacing: 8px;
+                HorizontalLayout {
+                    Text { text: "ДИЗАЙН-ПРЕВЬЮ  /  вымышленные данные · без очистки и службы"; color: Theme.secondary; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; }
+                    Button { text: "Размер окна"; clicked => { root.preview-compact(); } }
+                    Button { text: "Поп-ап"; clicked => { root.preview-popup(); } }
+                    Button { text: "Меню трея"; clicked => { root.preview-tray(); } }
                 }
-                if root.page == 0: OverviewPage {}
-                if root.page == 1: ProcessesPage {}
-                if root.page == 2: CleaningPage {}
-                if root.page == 3: AutoPage {}
-                if root.page == 4: ServicePage {}
-                if root.page >= 5: AboutPage {}
+                HorizontalLayout {
+                    spacing: 10px;
+                    Segmented { options: ["Essential", "Studio", "Signal"]; selected: Theme.style; controlled: true; segment-width: 90px;
+                        changed(i) => { Theme.select-style(i); } }
+                    Button { text: Theme.dark ? "Светлая тема" : "Тёмная тема"; clicked => { Theme.brightness = Theme.dark ? 2 : 1; Theme.appearance-changed(); } }
+                    Button { text: "Следующий цвет"; clicked => { Theme.palette = Math.mod(Theme.palette + 1,4); Theme.appearance-changed(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: root.scenario == 0 ? "Сценарий: обычный" : root.scenario == 1 ? "Сценарий: нагрузка" : "Сценарий: нет службы";
+                        clicked => { root.scenario = Math.mod(root.scenario + 1,3); root.preview-scenario(root.scenario); } }
+                }
+            }
+        }
+        HorizontalLayout {
+            ScrollView {
+                width: 214px;
+                VerticalLayout {
+                padding: 12px;
+                spacing: 3px;
+                HorizontalLayout {
+                    padding: 7px; padding-bottom: 20px; spacing: 10px;
+                    Image { source: Glyphs.mark; width: 34px; height: 34px; }
+                    VerticalLayout { alignment: center;
+                        Text { text: "RustyRAM"; color: Theme.text; font-family: Theme.display-font; font-size: 19px; font-weight: 600; }
+                        Text { text: Theme.signal ? "SIGNAL" : Theme.simple ? "ESSENTIAL" : "STUDIO"; color: Theme.accent; font-size: 9px; font-weight: 600; }
+                    }
+                }
+                for n[i] in [
+                    {icon: Glyphs.dashboard, text:"Обзор"}, {icon:Glyphs.processes,text:"Процессы"},
+                    {icon:Glyphs.clean,text:"Очистка"}, {icon:Glyphs.auto,text:"Автоочистка"},
+                    {icon:Glyphs.shield,text:"Служба"}, {icon:Glyphs.info,text:"О программе"},
+                    {icon:Glyphs.theme,text:"Оформление"}
+                ]: NavItem { icon: n.icon; text: n.text; selected: root.page == i;
+                    clicked => { root.page = i; root.page-changed(i); } }
+                Rectangle { vertical-stretch: 1; }
+                Rectangle { height: 54px; border-radius: Theme.radius-control; background: Theme.subtle;
+                    VerticalLayout { padding: 9px; spacing: 3px;
+                        Text { text: "RustyRAM / " + Cfg.version; color: Theme.secondary; font-size: 11px; }
+                        Text { text: "Память — в фокусе"; color: Theme.tertiary; font-size: 10px; }
+                    }
+                }
+                }
+            }
+            ScrollView {
+                VerticalLayout {
+                    padding: 22px; padding-left: 10px; spacing: 16px; alignment: start;
+                    Text { text: root.page == 0 ? "Память. В фокусе." : root.page == 1 ? "Ваши процессы" : root.page == 2 ? "Очистка памяти"
+                        : root.page == 3 ? "Автоматизация" : root.page == 4 ? "Служба-помощник" : root.page == 6 ? "Ваш RustyRAM" : "О программе";
+                        color: Theme.text; font-family: Theme.display-font; font-size: Theme.simple ? 26px : 30px; font-weight: 600; }
+                    Caption { text: root.page == 0 ? "Текущее использование памяти и действия под рукой." : root.page == 6 ? "Выберите характер, палитру и эмблему." : "Настройки применяются сразу."; }
+                    VerticalLayout {
+                        opacity: root.page-progress;
+                        padding-top: Theme.signal ? 10px * (1 - root.page-progress) : 0px;
+
+                        if root.page == 0: OverviewPage {}
+                        if root.page == 1: ProcessesPage {}
+                        if root.page == 2: CleaningPage {}
+                        if root.page == 3: AutoPage {}
+                        if root.page == 4: ServicePage {}
+                        if root.page == 5: AboutPage {}
+                        if root.page == 6: AppearancePage {}
+                    }
+                }
             }
         }
     }

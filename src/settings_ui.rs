@@ -154,7 +154,8 @@ pub fn open(app: &Shared, section: Section) {
     fill(app, &w);
     check_service();
     let _ = w.show();
-    w.set_mica(chrome(w.window(), dark));
+    crate::appearance::fit(&w);
+    w.set_mica(chrome(w.window(), w.global::<Theme>().get_dark()));
     w.window().set_minimized(false);
     // SAFETY: своё окно; право на передний план даёт клик по трею
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(crate::popup::hwnd_of(w.window()) as _) };
@@ -189,6 +190,15 @@ fn wire(app: &Shared, w: &SettingsWindow) {
         save_and_fill(a);
     }));
     cfg.on_changed(with_app(read_back));
+    w.global::<Theme>().on_appearance_changed(|| app::APP.with(|a| if let Some(app) = a.borrow().as_ref() && let Some(w) = win() {
+        let t = w.global::<Theme>();
+        app.borrow_mut().settings.appearance = rustyram::settings::Appearance {
+            simple: t.get_simple(), signal: t.get_signal(), palette: t.get_palette().clamp(0, 3) as u8,
+            icon_family: t.get_icon_family().clamp(0, 2) as u8, brightness: t.get_brightness().clamp(0, 2) as u8, motion: t.get_motion(),
+        };
+        app::invalidate_icon(app);
+        save_and_fill(app);
+    }));
     cfg.on_pick(|which, i| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() {
         {
             let mut s = a.borrow_mut();
@@ -243,7 +253,7 @@ fn picks(a: Auto) -> ModelRc<Pick> { ModelRc::new(VecModel::from((0..3).map(|i| 
 
 pub(crate) fn save_and_fill(app: &Shared) {
     let _ = app.borrow().settings.save();
-    if let Some(w) = win() { fill(app, &w); }
+    if let Some(w) = win() { fill(app, &w); w.set_mica(chrome(w.window(),w.global::<Theme>().get_dark())); }
     crate::popup::refresh(app);
 }
 
@@ -251,6 +261,7 @@ pub(crate) fn save_and_fill(app: &Shared) {
 fn fill(app: &Shared, w: &SettingsWindow) {
     let cfg = w.global::<Cfg>();
     let s = app.borrow().settings.clone();
+    crate::appearance::apply(w.global::<Theme>(), s.appearance);
     cfg.set_version(env!("CARGO_PKG_VERSION").into());
     let (svc, admin) = SVC.with(|c| c.get());
     cfg.set_svc(svc);
@@ -310,6 +321,11 @@ pub fn refresh(app: &Shared) {
         }).collect();
         cfg.set_procs(ModelRc::new(VecModel::from(items)));
     }
+}
+
+/// Только «Очищаю…» на кнопке «Обзора» — сразу по нажатию, остальное догонит тик.
+pub fn set_busy(busy: bool) {
+    if let Some(w) = win() { w.global::<Cfg>().set_busy(busy); }
 }
 
 /// Замечание к очистке (без службы, нет прав) — под итогом на «Обзоре».
@@ -489,7 +505,9 @@ mod tests {
         for dark in [false, true] {
             let w = SettingsWindow::new().unwrap();
             w.global::<Theme>().set_dark(dark);
-            w.window().set_size(slint::PhysicalSize::new(880, 640));
+            // в тесте время не идёт: без анимации страница не проявилась бы
+            w.global::<Theme>().set_motion(false);
+            w.window().set_size(slint::PhysicalSize::new(1040, 740));
             let c = w.global::<Cfg>();
             c.set_version("0.1.0".into());
             c.set_ram(0.63); c.set_ram_text("10,1 из 16 ГБ".into());
@@ -507,12 +525,12 @@ mod tests {
             c.set_admin_member(true);
             c.set_svc(7); c.set_svc_log(r"C:\ProgramData\RustyRAM\service.log".into());
             w.show().unwrap();
-            for page in 0..6 {
+            for page in 0..7 {
                 w.set_page(page);
-                let px = crate::test_ui::render(880, 640);
+                let px = crate::test_ui::render(1040, 740);
                 let bg = px[10];
                 assert!(px.iter().filter(|p| **p != bg).count() > 5000, "страница {page} почти пустая");
-                crate::test_ui::save_bmp(&format!("{}/target/settings-{page}-{}.bmp", env!("CARGO_MANIFEST_DIR"), if dark { "dark" } else { "light" }), 880, 640, &px);
+                crate::test_ui::save_bmp(&format!("{}/target/settings-{page}-{}.bmp", env!("CARGO_MANIFEST_DIR"), if dark { "dark" } else { "light" }), 1040, 740, &px);
             }
         }
     }

@@ -1,0 +1,212 @@
+import { KeyPress, FocusRing } from "a11y.slint";
+import { Theme } from "theme.slint";
+import { Glyphs } from "glyphs.slint";
+import { Label, Caption, Button, Segmented, Toggle, Card, Bar } from "controls.slint";
+
+export component Glyph inherits Image {
+    width: 22px; height: 22px;
+    colorize: Theme.simple ? Theme.text : transparent;
+}
+export component GlyphTool inherits Rectangle {
+    in property <image> icon; in property <string> label; callback clicked();
+    width: 32px; height: 32px; border-radius: Theme.radius-control;
+    background: touch.pressed ? Theme.subtle-pressed : touch.has-hover ? Theme.subtle : transparent;
+    accessible-role: button; accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Glyph { source: root.icon; x: 6px; y: 6px; width: 20px; height: 20px; }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    key := KeyPress { activate => { root.clicked(); } }
+    FocusRing { show: key.has-focus; }
+}
+export component StatCard inherits Card {
+    in property <string> title; in property <string> value; in property <image> icon;
+    in property <float> share; in property <string> hint; in property <bool> progress: true;
+    height: Theme.simple ? 128px : 144px;
+    border-color: Theme.signal && stat-hover.has-hover ? Theme.accent.with-alpha(0.65) : Theme.card-stroke;
+    background: Theme.signal && stat-hover.has-hover ? Theme.control : Theme.card;
+    animate border-color, background { duration: Theme.quick; easing: ease-out; }
+    stat-hover := TouchArea { }
+
+    VerticalLayout {
+        padding: 16px; spacing: 8px;
+        HorizontalLayout { Caption { text: root.title; horizontal-stretch: 1; } Glyph { source: root.icon; width: 19px; height: 19px; } }
+        Text { text: root.value; color: Theme.text; font-size: 23px; font-weight: 600; overflow: elide; }
+        if root.progress: Bar { value: root.share; }
+        Text { text: root.hint; color: Theme.tertiary; font-size: 11px; wrap: word-wrap; }
+    }
+}
+
+export component RamArtwork inherits Rectangle {
+    in property <bool> hovered;
+    in property <bool> busy;
+    width: Theme.signal ? 230px : 168px;
+    property <bool> active: Theme.signal && Theme.animated && (root.hovered || root.busy);
+    property <float> phase: root.active ? Math.mod(animation-tick() / 1600ms, 1) : 0;
+    if Theme.signal: Rectangle {
+        width: 222px; height: 128px; y: (parent.height - 128px) / 2;
+        border-radius: 14px; border-width: 1px; border-color: Theme.accent.with-alpha(0.27);
+        background: Theme.case-well.with-alpha(0.55);
+        clip: true;
+        for i in [1,2,3,4,5,6,7,8,9,10,11,12]: Rectangle { x: i * 17px; width: 1px; background: Theme.accent.with-alpha(0.08); }
+        for i in [1,2,3,4,5,6,7]: Rectangle { y: i * 16px; height: 1px; background: Theme.accent.with-alpha(0.08); }
+        for i in [0,1,2]: Rectangle {
+            x: 8px; y: 21px + i * 32px; width: 206px; height: 1px; background: Theme.accent.with-alpha(0.2);
+            Rectangle {
+                x: (parent.width - self.width) * Math.mod(root.phase + i * 0.3,1);
+                width: 23px; height: 2px; border-radius: 1px; background: Theme.accent.with-alpha(root.active ? 0.8 : 0.22);
+            }
+        }
+        Rectangle {
+            x: 190px; y: 96px; width: 12px; height: 12px; border-radius: 6px;
+            background: Theme.mint.with-alpha(root.active ? 0.14 + root.phase * 0.25 : 0.17);
+            Rectangle { width: 4px; height: 4px; border-radius: 2px; background: Theme.mint; }
+        }
+    }
+    background: transparent;
+    module := Rectangle {
+        width: 160px; height: 110px; x: Theme.signal ? 27px : 0px; y: (parent.height - 110px) / 2 - (root.hovered ? 3px : 0px);
+        background: transparent;
+        animate y { duration: Theme.normal; easing: ease-out; }
+        Rectangle {
+            x: 25px; y: 12px; width: 130px; height: 52px; border-radius: 9px;
+            border-width: 1px; border-color: Theme.violet.with-alpha(0.45);
+            background: Theme.violet.with-alpha(0.08);
+            for i in [0,1,2,3]: Rectangle { x: 10px + i * 29px; y: 12px; width: 22px; height: 24px; border-radius: 4px; background: Theme.violet.with-alpha(0.12); }
+        }
+        Rectangle {
+            x: 5px; y: 42px; width: 138px; height: 52px; border-radius: 9px;
+            border-width: 1px; border-color: Theme.accent.with-alpha(root.hovered ? 0.9 : 0.6);
+            background: Theme.case-well;
+            animate border-color { duration: Theme.quick; }
+            for i in [0,1,2,3]: Rectangle {
+                x: 10px + i * 31px; y: 10px; width: 25px; height: 27px; border-radius: 5px;
+                border-width: 1px; border-color: Theme.accent.with-alpha(0.4);
+                background: Theme.accent.with-alpha(0.12);
+                Rectangle { x: 6px; y: 7px; width: 13px; height: 1px; background: Theme.accent.with-alpha(0.6); }
+                Rectangle { x: 6px; y: 12px; width: 9px; height: 1px; background: Theme.accent.with-alpha(0.35); }
+            }
+            for i in [0,1,2,3,4,5,6,7,8,9,10,11]: Rectangle {
+                x: 10px + i * 10px; y: 46px; width: 5px; height: 9px;
+                border-radius: 1px; background: Theme.accent.with-alpha(i == 5 ? 0 : 0.75);
+            }
+        }
+    }
+}
+
+export component MemoryHero inherits Rectangle {
+    in property <float> used;
+    in property <string> detail;
+    in property <bool> busy;
+    height: Theme.simple ? 136px : Theme.signal ? 200px : 184px;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.accent.with-alpha(0.22);
+    background: Theme.simple ? Theme.card : @linear-gradient(112deg, Theme.hero-from 0%, Theme.hero-to 100%);
+    clip: true;
+    HorizontalLayout {
+        padding: Theme.simple ? 18px : 24px;
+        spacing: 24px;
+        VerticalLayout {
+            spacing: 6px;
+            alignment: center;
+            horizontal-stretch: 1;
+            Text { text: "ОПЕРАТИВНАЯ ПАМЯТЬ"; color: Theme.accent; font-size: 11px; font-weight: 600; }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                Text { text: round(root.used * 100); color: Theme.text; font-size: Theme.simple ? 36px : 48px; font-weight: 600; }
+                Text { text: "%"; color: Theme.secondary; font-size: 22px; vertical-alignment: center; }
+            }
+            Text { text: root.detail; color: Theme.secondary; font-size: 13px; overflow: elide; }
+            Bar { value: root.used; height: Theme.simple ? 4px : 6px; }
+        }
+        if !Theme.simple: RamArtwork { hovered: hero-hover.has-hover; busy: root.busy; }
+
+    }
+    if Theme.signal && root.busy && Theme.animated: Rectangle {
+        height: 2px; y: parent.height - 2px; width: 90px;
+        x: (parent.width + self.width) * Math.mod(animation-tick() / 1200ms, 1) - self.width;
+        background: @linear-gradient(90deg, transparent 0%, Theme.accent 50%, transparent 100%);
+    }
+    hero-hover := TouchArea { }
+}
+
+export component AppearancePage inherits VerticalLayout {
+    spacing: 12px;
+    Caption { text: "Стиль, цвет, эмблему и движение можно выбрать независимо."; }
+    Card {
+        VerticalLayout {
+            padding: 18px; spacing: 12px;
+            Label { text: "Стиль интерфейса"; font-weight: 600; }
+            HorizontalLayout {
+                spacing: 12px;
+                for v[i] in [{title:"Essential",hint:"Компактно, спокойно, без декоративных слоёв"},{title:"Studio",hint:"Выразительные поверхности и мягкая динамика"},{title:"Signal",hint:"Детальная схема ОЗУ и больше движения"}]: Rectangle {
+                    height: 110px; horizontal-stretch: 1;
+                    border-radius: 12px; border-width: 1px;
+                    border-color: Theme.style == i ? Theme.accent : Theme.control-stroke;
+                    background: Theme.style == i ? Theme.accent.with-alpha(0.1) : a.has-hover ? Theme.subtle-pressed : Theme.subtle;
+                    animate background, border-color { duration: Theme.quick; }
+                    accessible-role: button; accessible-label: v.title + ": " + v.hint;
+                    accessible-action-default => { Theme.select-style(i); }
+                    VerticalLayout { padding: 14px; spacing: 6px; Label { text: v.title; font-size: 18px; font-weight: 600; } Caption { text: v.hint; } }
+                    a := TouchArea { mouse-cursor: pointer; clicked => { Theme.select-style(i); } }
+                    style-key := KeyPress { activate => { Theme.select-style(i); } }
+                    FocusRing { show: style-key.has-focus; }
+                }
+            }
+        }
+    }
+    Card {
+        VerticalLayout {
+            padding: 18px; spacing: 16px;
+            HorizontalLayout {
+                Label { text: "Оформление"; horizontal-stretch: 1; }
+                Segmented { label: "Светлая и тёмная тема"; options: ["Система", "Тёмная", "Светлая"]; selected: Theme.brightness; controlled: true;
+                    changed(i) => { Theme.brightness = i; Theme.appearance-changed(); } }
+            }
+            HorizontalLayout {
+                Label { text: "Акцент"; horizontal-stretch: 1; }
+                for v[i] in [{name:"Лёд",color:#71e6ff},{name:"Ирис",color:#c2afff},{name:"Мята",color:#83e7c7},{name:"Янтарь",color:#ffcd88}]: Rectangle {
+                    width: 68px; height: 58px; border-radius: 10px;
+                    border-width: 1px; border-color: Theme.palette == i ? Theme.accent : transparent;
+                    background: Theme.palette == i ? Theme.subtle-pressed : transparent;
+                    accessible-role: button; accessible-label: "Палитра " + v.name;
+                    accessible-action-default => { Theme.palette = i; Theme.appearance-changed(); }
+                    Rectangle { x: 23px; y: 7px; width: 22px; height: 22px; border-radius: 11px; background: v.color; border-width: 1px; border-color: #10253755; }
+                    Text { text: v.name; y: 33px; width: parent.width; horizontal-alignment: center; color: Theme.text; font-size: 11px; }
+                    TouchArea { mouse-cursor: pointer; clicked => { Theme.palette = i; Theme.appearance-changed(); } }
+                    palette-key := KeyPress { activate => { Theme.palette = i; Theme.appearance-changed(); } }
+                    FocusRing { show: palette-key.has-focus; }
+                }
+            }
+            HorizontalLayout {
+                Label { text: "Плавные переходы"; horizontal-stretch: 1; }
+                Toggle { label: "Плавные переходы"; on: Theme.motion; controlled: true; toggled(v) => { Theme.motion = v; Theme.appearance-changed(); } }
+            }
+        }
+    }
+    Card {
+        VerticalLayout {
+            padding: 18px; spacing: 12px;
+            Label { text: "Эмблема программы"; font-weight: 600; }
+            HorizontalLayout {
+                spacing: 12px;
+                for name[i] in ["Pulse", "Stack", "Core"]: Rectangle {
+                    horizontal-stretch: 1; height: 112px; border-radius: 12px;
+                    border-width: 1px; border-color: Theme.icon-family == i ? Theme.accent : Theme.control-stroke;
+                    background: Theme.icon-family == i ? Theme.accent.with-alpha(0.08) : Theme.subtle;
+                    accessible-role: button; accessible-label: "Эмблема " + name;
+                    accessible-action-default => { Theme.icon-family = i; Theme.appearance-changed(); }
+                    VerticalLayout {
+                        padding: 12px; spacing: 8px;
+                        HorizontalLayout { Rectangle { horizontal-stretch: 1; } Image { source: i == 0 ? Glyphs.pulse : i == 1 ? Glyphs.stack : Glyphs.core; width: 48px; height: 48px; } Rectangle { horizontal-stretch: 1; } }
+                        Text { text: name; color: Theme.text; horizontal-alignment: center; font-size: 12px; }
+                    }
+                    TouchArea { mouse-cursor: pointer; clicked => { Theme.icon-family = i; Theme.appearance-changed(); } }
+                    icon-key := KeyPress { activate => { Theme.icon-family = i; Theme.appearance-changed(); } }
+                    FocusRing { show: icon-key.has-focus; }
+                }
+            }
+        }
+    }
+}

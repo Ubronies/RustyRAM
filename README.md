@@ -129,3 +129,7 @@ powershell -ExecutionPolicy Bypass -File scripts\release.ps1 -Publish # + GitHub
 
 MIT. Идея и набор областей очистки — у [Mem Reduct](https://github.com/henrypp/memreduct) (henrypp);
 код написан заново.
+
+## Дизайн-предложение
+
+Три варианта Essential / Studio / Signal, общие иконки, новый поп-ап и трей: [описание и перенос](docs/design/ui-showcase.md). Это исходники дизайн-ветки; для безопасного просмотра используйте отдельное дизайн-превью из handoff.

@@ -3,32 +3,48 @@
 
 export global Theme {
     in-out property <bool> dark: false;
+    in-out property <bool> simple: false;
+    in-out property <bool> signal: false;
+    out property <int> style: signal ? 2 : simple ? 0 : 1;
+    public function select-style(i:int) {
+        simple = i == 0;
+        signal = i == 2;
+        appearance-changed();
+    }
+    in-out property <int> palette: 0;
+    in-out property <int> icon-family: 0;
+    in-out property <int> brightness: 0;
+    in-out property <bool> motion: true;
+    in property <bool> system-motion: true;
+    out property <bool> animated: motion && system-motion;
+    in property <bool> preview: false;
+    callback appearance-changed();
 
     // surfaces: a soft Mica-like backdrop, white layered cards with a hairline stroke
-    out property <color> backdrop-top: dark ? #202128 : #eaf0f9;
-    out property <color> backdrop-bottom: dark ? #1b1c21 : #f4f6fa;
+    out property <color> backdrop-top: simple ? (dark ? #20252c : #f2f4f7) : (dark ? #0c1828 : #e9f1fb);
+    out property <color> backdrop-bottom: simple ? (dark ? #191e25 : #f8f9fb) : (dark ? #101b2c : #f3f7fd);
     out property <brush> backdrop: @linear-gradient(160deg, backdrop-top 0%, backdrop-bottom 60%);
-    out property <color> card: dark ? #2b2c31 : #ffffff;
-    out property <color> card-stroke: dark ? #ffffff14 : #0000000f;
-    out property <color> card-shadow: dark ? #00000040 : #1e3a6a14;
-    out property <color> control: dark ? #ffffff0f : #ffffffb3; // buttons, combo boxes
-    out property <color> control-stroke: dark ? #ffffff17 : #0000001a;
-    out property <color> subtle: dark ? #ffffff0b : #0000000a; // hover
-    out property <color> subtle-pressed: dark ? #ffffff08 : #00000006;
+    out property <color> card: dark ? (simple ? #272e37 : #18273b) : #ffffff;
+    out property <color> card-stroke: dark ? #465b743f : #263b531c;
+    out property <color> card-shadow: simple ? transparent : (dark ? #00091628 : #1638580e);
+    out property <color> control: dark ? #22344a : #ffffff; // buttons, combo boxes
+    out property <color> control-stroke: dark ? #57708c6b : #4e6b983d;
+    out property <color> subtle: dark ? #b7daff0d : #3064b00a; // hover
+    out property <color> subtle-pressed: dark ? #b7daff18 : #3064b015;
     out property <color> track: dark ? #ffffff2e : #00000026; // slider and bar tracks
     out property <color> strong-stroke: dark ? #ffffff8a : #00000072; // radio and toggle rims
     out property <color> separator: dark ? #ffffff14 : #00000012;
-    out property <color> selected: dark ? #ffffff0f : #1e6fe81a; // the chosen navigation row
+    out property <color> selected: accent.with-alpha(dark ? 0.13 : 0.1); // the chosen navigation row
 
     // text
-    out property <color> text: dark ? #ffffff : #1b1b1f;
-    out property <color> secondary: dark ? #c8c8cc : #5c5e66;
-    out property <color> tertiary: dark ? #9a9aa0 : #686b74; // >= 4.5:1 on card and backdrop
+    out property <color> text: dark ? #eff5ff : #182b44;
+    out property <color> secondary: dark ? #bac9df : #4b5e79;
+    out property <color> tertiary: dark ? #99acc6 : #536681; // >= 4.5:1 on card and backdrop
 
     // accent and status
-    out property <color> accent: dark ? #60cdff : #1e6fe8;
-    out property <color> accent-hover: dark ? #5bbbe8 : #2f7cf0;
-    out property <color> on-accent: dark ? #000000 : #ffffff;
+    out property <color> accent: palette == 0 ? (dark ? #71e6ff : #1763d2) : palette == 1 ? (dark ? #c2afff : #6940c4) : palette == 2 ? (dark ? #83e7c7 : #08745c) : (dark ? #ffcd88 : #945500);
+    out property <color> accent-hover: dark ? accent.brighter(0.08) : accent.darker(0.08);
+    out property <color> on-accent: dark ? #102537 : #ffffff;
     out property <color> orange: dark ? #fc9d5a : #b85000; // warnings only; dark enough for text in light
     out property <color> green: dark ? #6ccb5f : #0f7b0f;
     out property <color> red: dark ? #ff99a4 : #c42b1c;
@@ -45,11 +61,16 @@ export global Theme {
 
     // the case schematic on «Обзор»: a darker well, flat parts on it, fine hub lines; air coming
     // in is drawn cool, air going out warm
-    out property <color> case-well: dark ? #232429 : #f0f3f8;
-    out property <color> case-part: dark ? #393a41 : #e1e6ee;
-    out property <color> case-hub: dark ? #54565e : #c3cad6;
+    out property <color> case-well: dark ? #102034 : #eaf2fc;
+    out property <color> case-part: dark ? #2b4560 : #cbdced;
+    out property <color> case-hub: dark ? #55718f : #9bb7d5;
     out property <color> cool: dark ? #7dd3fc : #0284c7;
     out property <color> warm: dark ? #fb7185 : #dc2626;
+
+    out property <color> violet: dark ? #c2afff : #6940c4;
+    out property <color> mint: dark ? #83e7c7 : #08745c;
+    out property <color> hero-from: dark ? (signal ? #102d45 : #193c52) : #dceeff;
+    out property <color> hero-to: dark ? (signal ? #332455 : #29264b) : #efeaff;
 
     // type (Segoe UI Variable, the Windows 11 font) and icons (Segoe Fluent Icons);
     // Windows 10 has neither: Segoe UI and Segoe MDL2 Assets (same codepoints for every glyph we use)
@@ -65,12 +86,12 @@ export global Theme {
     out property <length> stat: 26px;
 
     // shape and rhythm (4 px grid)
-    out property <length> radius: 8px; // cards
-    out property <length> radius-control: 4px;
+    out property <length> radius: simple ? 8px : 16px; // cards
+    out property <length> radius-control: simple ? 6px : 9px;
     out property <length> pad: 18px;
     out property <length> gap: 12px;
 
     // motion
-    out property <duration> quick: 167ms; // Fluent's fast duration
-    out property <duration> normal: 250ms;
+    out property <duration> quick: animated ? (simple ? 100ms : 160ms) : 0ms; // Fluent's fast duration
+    out property <duration> normal: animated ? 240ms : 0ms;
 }

@@ -68,9 +68,21 @@ impl Default for Auto {
     fn default() -> Self { Auto { enabled: true, threshold_on: true, threshold_pct: 90, cooldown_min: 5, every_min: 30 } }
 }
 
+/// UI-only preferences. No service/cleanup permissions are stored here.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(default)]
+pub struct Appearance { pub simple: bool, pub signal: bool, pub palette: u8, pub icon_family: u8, pub brightness: u8, pub motion: bool }
+impl Default for Appearance {
+    fn default()->Self { Self {simple:false,signal:false,palette:0,icon_family:0,brightness:0,motion:true} }
+}
+impl Appearance {
+    pub fn clamped(mut self)->Self {self.simple=self.simple && !self.signal;self.palette=self.palette.min(3);self.icon_family=self.icon_family.min(2);self.brightness=self.brightness.min(2);self}
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Settings {
+    pub appearance: Appearance,
     pub areas: Areas,
     pub auto: Auto,
     pub warn_pct: u8,
@@ -92,6 +104,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            appearance: Appearance::default(),
             areas: Areas::quick(), auto: Auto::default(), warn_pct: 80, danger_pct: 90, hotkey: "Ctrl+F1".into(),
             notify: true, autostart: true, pause_in_fullscreen: true, freed_total_mb: 0, svc_update_declined: String::new(), admin_start: false,
             areas_ver: AREAS_VER,
@@ -138,6 +151,7 @@ impl Settings {
     pub fn load_from(p: &Path) -> Settings { load::<Settings>(p).clamped() }
     pub fn save_to(&self, p: &Path) -> io::Result<()> { save(self, p) }
     pub fn clamped(mut self) -> Settings {
+        self.appearance = self.appearance.clamped();
         self.auto = self.auto.clamped();
         if self.areas_ver < AREAS_VER { self.areas = self.areas.migrated(); self.areas_ver = AREAS_VER; }
         self.warn_pct = self.warn_pct.clamp(10, 99);
@@ -298,5 +312,21 @@ mod tests {
         assert_eq!(s.danger_pct, 95);
         write(&p, r#"{"auto":{"threshold_pct":5}}"#).unwrap();
         assert_eq!(ServiceConfig::load_from(&p).auto.threshold_pct, 10);
+    }
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+    #[test] fn older_settings_keep_behaviour() {
+        let old=r#"{"hotkey":"Ctrl+F7","notify":false,"auto":{"threshold_pct":85}}"#;
+        let s:Settings=serde_json::from_str(old).unwrap();
+        assert_eq!(s.appearance,Appearance::default());assert_eq!(s.hotkey,"Ctrl+F7");assert!(!s.notify);assert_eq!(s.auto.threshold_pct,85);
+    }
+    #[test] fn appearance_round_trip_is_ui_only() {
+        let s=Settings { appearance: Appearance{simple:false,signal:true,palette:2,icon_family:1,brightness:2,motion:false}, ..Settings::default() };
+        let encoded=serde_json::to_string(&s).unwrap();let restored:Settings=serde_json::from_str(&encoded).unwrap();assert_eq!(s,restored);
+        assert!(!serde_json::to_string(&ServiceConfig::default()).unwrap().contains("appearance"));
+        assert_eq!(Appearance{palette:255,icon_family:255,brightness:255,..Appearance::default()}.clamped().palette,3);
     }
 }

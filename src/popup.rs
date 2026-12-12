@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 /// Размер окна в логических пикселях — как в popup.slint.
-const SIZE: (f32, f32) = (340.0, 548.0);
+const SIZE: (f32, f32) = (392.0, 560.0);
 /// Размер графика — как в popup.slint (ширина окна минус поля).
 const GRAPH: (f32, f32) = (308.0, 64.0);
 const MB: u64 = 1024 * 1024;
@@ -56,7 +56,7 @@ pub fn toggle(app: &Shared) {
 }
 
 /// Прямоугольник значка, рабочая область его монитора и масштаб (1.0 = 96 dpi).
-fn anchor() -> (windows_sys::Win32::Foundation::RECT, windows_sys::Win32::Foundation::RECT, f32) {
+pub(crate) fn anchor() -> (windows_sys::Win32::Foundation::RECT, windows_sys::Win32::Foundation::RECT, f32) {
     use windows_sys::Win32::Foundation::{POINT, RECT};
     use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect};
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -75,8 +75,13 @@ fn anchor() -> (windows_sys::Win32::Foundation::RECT, windows_sys::Win32::Founda
         GetMonitorInfoW(mon, &mut mi);
         let (mut dx, mut dy) = (96u32, 96u32);
         GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
-        (icon, mi.rcWork, dx as f32 / 96.0)
+        (icon, mi.rcWork, dx.max(96) as f32 / 96.0)
     }
+}
+
+/// Consumed by the next Slint window on the UI thread.
+pub(crate) fn prepare_placement(place: Option<(i32, i32, u32, u32)>) {
+    PLACE.with(|p| p.set(place));
 }
 
 /// Тёмная тема окна, Acrylic как у системных всплывающих окон и скруглённые углы (Windows 11; на 10 — false).
@@ -96,10 +101,12 @@ fn chrome(w: &slint::Window, dark: bool) -> bool {
 
 fn show(app: &Shared) {
     let (icon, work, scale) = anchor();
-    let size = ((SIZE.0 * scale).round() as i32, (SIZE.1 * scale).round() as i32);
+    let height=SIZE.1.min(((work.bottom-work.top-24) as f32 / scale).max(120.0));
+    let size = ((SIZE.0 * scale).round() as i32, (height * scale).round() as i32);
     let (x, y) = trayicon::place(icon, work, size);
     PLACE.with(|p| p.set(Some((x, y, size.0 as u32, size.1 as u32))));
     let w = match Popup::new() { Ok(w) => w, Err(e) => return rustyram::applog::log(&format!("поп-ап: {e}")) };
+    w.set_fit_height(height);
     let dark = winsys::system_dark();
     w.global::<Theme>().set_dark(dark);
     w.global::<Theme>().set_win10(winsys::is_win10());
@@ -194,11 +201,17 @@ pub fn ago(secs: u64) -> String {
     }
 }
 
+/// Только «Очищаю…» на кнопке — сразу по нажатию, без пересчёта процессов (он и задерживал отклик).
+pub fn set_busy(busy: bool) {
+    WIN.with(|w| if let Some(w) = w.borrow().as_ref() { w.set_busy(busy) });
+}
+
 /// Свежие цифры в открытый поп-ап (раз в тик трея и после действий).
 pub fn refresh(app: &Shared) {
     let Some(w) = WIN.with(|w| w.borrow().as_ref().map(|w| w.clone_strong())) else { return };
     let st = mem::status();
     let a = app.borrow();
+    crate::appearance::apply(w.global::<Theme>(), a.settings.appearance);
     w.set_pct(st.load_pct as i32);
     w.set_used(format!("{} из {} ГБ", trayicon::gb(st.used()), trayicon::gb(st.total)).into());
     w.set_level(match trayicon::level(st.load_pct, a.settings.warn_pct, a.settings.danger_pct) {
@@ -316,7 +329,8 @@ mod tests {
         for dark in [false, true] {
             let w = Popup::new().unwrap();
             w.global::<Theme>().set_dark(dark);
-            w.window().set_size(slint::PhysicalSize::new(340, 548));
+            w.global::<Theme>().set_motion(false);
+            w.window().set_size(slint::PhysicalSize::new(392, 560));
             w.set_freed("2,4\u{a0}ГБ".into());
             w.set_freed_ago("только что".into());
             w.set_pct(83);
@@ -333,12 +347,13 @@ mod tests {
             w.set_procs(ModelRc::new(VecModel::from(rows)));
             w.global::<Theme>().set_shield(shield());
             w.set_svc(if dark { 7 } else { 2 });
+            w.set_busy(dark); // тёмный снимок — с кнопкой «Очищаю…»
             w.set_note(hint(2, false, true).into());
             w.show().unwrap();
-            let px = crate::test_ui::render(340, 548);
-            let bg = px[340 * 2 + 170];
+            let px = crate::test_ui::render(392, 560);
+            let bg = px[392 * 2 + 196];
             assert!(px.iter().filter(|p| **p != bg).count() > 5000, "почти пусто");
-            crate::test_ui::save_bmp(&format!("{}/target/popup-{}.bmp", env!("CARGO_MANIFEST_DIR"), if dark { "dark" } else { "light" }), 340, 548, &px);
+            crate::test_ui::save_bmp(&format!("{}/target/popup-{}.bmp", env!("CARGO_MANIFEST_DIR"), if dark { "dark" } else { "light" }), 392, 560, &px);
         }
     }
 

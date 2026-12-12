@@ -247,6 +247,8 @@ pub fn run(open_settings: bool, after: bool) {
 }
 
 /// Раз в 2 с: значок и подсказка (значок перерисовывается, только когда меняется число или цвет).
+pub(crate) fn invalidate_icon(app:&Shared) {app.borrow_mut().last_icon=None;}
+
 fn tick(app: &Shared) {
     let st = mem::status();
     let mut a = app.borrow_mut();
@@ -259,7 +261,7 @@ fn tick(app: &Shared) {
     let key = (st.load_pct.min(99), lvl, tray::light_taskbar());
     if a.last_icon != Some(key) {
         a.last_icon = Some(key);
-        tray::set_status(trayicon::render(key.0, lvl, tray::icon_size(), key.2), &trayicon::tip(&st));
+        tray::set_status(trayicon::render_themed(key.0, lvl, tray::icon_size(), key.2, a.settings.appearance.palette, a.settings.appearance.simple), &trayicon::tip(&st));
     }
     drop(a);
     if auto_clean { start_clean_with(app, true); }
@@ -389,10 +391,15 @@ fn start_clean_with(app: &Shared, auto: bool) {
         a.busy = true;
         if auto { a.settings.areas.for_auto() } else { a.settings.areas }
     };
-    popup::refresh(app);
+    // отклик сразу: кнопки «нажаты» и крутятся; цифры обновит finish_clean
+    popup::set_busy(true);
+    settings_ui::set_busy(true);
     // поток не держит Rc (он не Send): результат вернётся в поток UI через event loop и APP
     std::thread::spawn(move || {
+        let started = Instant::now();
         let r = clean_now(areas);
+        // быстрая очистка не должна мелькнуть: «Очищаю…» видно хотя бы полсекунды
+        if let Some(rest) = Duration::from_millis(500).checked_sub(started.elapsed()) { std::thread::sleep(rest); }
         let _ = slint::invoke_from_event_loop(move || APP.with(|a| if let Some(app) = a.borrow().as_ref() { finish_clean(app, r) }));
     });
 }

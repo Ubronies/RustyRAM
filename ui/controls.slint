@@ -1,8 +1,29 @@
+import { KeyPress, FocusRing } from "a11y.slint";
 // The controls the window needs, drawn the Windows 11 way: layered cards with a hairline
 // stroke, a segmented selector, a slider with a ringed thumb, radio buttons, toggle switches,
 // thin progress bars.
 
 import { Theme } from "theme.slint";
+import { Glyphs } from "glyphs.slint";
+
+// Finite event feedback: the timer runs for one frame, never as an idle loop.
+export component MotionState inherits Rectangle {
+    width: 0px; height: 0px;
+    in property <string> event;
+    property <bool> ready: true;
+    out property <float> progress: !Theme.signal || !Theme.animated || ready ? 1 : 0;
+    animate progress { duration: root.ready && Theme.signal ? Theme.normal * 1.5 : 0ms; easing: ease-out; }
+    public function restart() { if Theme.signal && Theme.animated { ready = false; } }
+    changed event => { root.restart(); }
+    init => { root.restart(); }
+    Timer { interval: 16ms; running: !root.ready; triggered => { root.ready = true; } }
+}
+export component FeedbackText inherits Text {
+    feedback := MotionState { event: root.text; }
+    opacity: 0.3 + feedback.progress * 0.7;
+    font-family: Theme.font;
+    color: Theme.text;
+}
 
 export component Label inherits Text {
     color: Theme.text;
@@ -41,7 +62,7 @@ export component Card inherits Rectangle {
     border-radius: Theme.radius;
     border-width: 1px;
     border-color: Theme.card-stroke;
-    drop-shadow-blur: 8px;
+    drop-shadow-blur: Theme.simple ? 0px : 8px;
     drop-shadow-offset-y: 2px;
     drop-shadow-color: Theme.card-shadow;
 }
@@ -49,6 +70,7 @@ export component Card inherits Rectangle {
 export component Link inherits Text {
     in property <bool> enabled: true;
     callback clicked;
+    accessible-role: button; accessible-label: root.text; accessible-enabled: root.enabled;
     color: !enabled ? Theme.tertiary : area.has-hover ? Theme.accent-hover : Theme.accent;
     font-family: Theme.font;
     font-size: Theme.body;
@@ -57,6 +79,8 @@ export component Link inherits Text {
         mouse-cursor: root.enabled ? pointer : default;
         clicked => { root.clicked(); }
     }
+    keyboard := KeyPress { enabled: root.enabled; activate => { if root.enabled { root.clicked(); } } }
+    FocusRing { show: keyboard.has-focus; }
 }
 
 // Equal segments in a framed strip; the chosen one is an accent pill that slides over.
@@ -70,6 +94,11 @@ export component Segmented inherits Rectangle {
     // per-option switch-off; shorter than `options` means the rest stay on
     in property <[bool]> disabled;
     callback changed(int);
+    in property <string> label;
+    accessible-role: tab-list; accessible-label: root.label;
+    function pick(i:int) { if root.enabled && i>=0 && i<root.options.length && !(i<root.disabled.length && root.disabled[i]) {
+        if !root.controlled {root.selected=i;}root.changed(i);
+    }}
     opacity: enabled ? 1 : 0.45;
 
     width: segment-width * options.length + 6px;
@@ -90,6 +119,9 @@ export component Segmented inherits Rectangle {
     }
 
     for option[i] in root.options: Rectangle {
+        accessible-role: tab; accessible-label: option; accessible-checked: i==root.selected;
+        accessible-enabled: root.enabled && !off;
+        accessible-action-default => { root.pick(i); }
         x: 3px + i * root.segment-width;
         y: 3px;
         width: root.segment-width;
@@ -110,13 +142,16 @@ export component Segmented inherits Rectangle {
             enabled: root.enabled && !off;
             mouse-cursor: off ? default : pointer;
             clicked => {
-                if i != root.selected {
-                    if !root.controlled { root.selected = i; }
-                    root.changed(i);
-                }
+                root.pick(i);
             }
         }
     }
+    fs := FocusScope {
+        enabled: root.enabled;focus-on-click:false;
+        key-pressed(e)=>{if e.text==Key.RightArrow {root.pick(root.selected+1);return accept;}
+            if e.text==Key.LeftArrow {root.pick(root.selected - 1);return accept;}reject}
+    }
+    FocusRing {show:fs.has-focus;}
 }
 
 // Fluent slider: thin track, accent fill, a round thumb with an accent core that grows on hover.
@@ -259,6 +294,10 @@ export component Toggle inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> controlled: false;
     callback toggled(bool);
+    in property <string> label;
+    accessible-role: checkbox; accessible-label: root.label; accessible-checked: root.on; accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled {root.flip();} }
+    function flip() { if root.controlled {root.toggled(!root.on);}else{root.on=!root.on;root.toggled(root.on);} }
 
     opacity: enabled ? 1 : 0.45;
     width: 40px;
@@ -284,14 +323,11 @@ export component Toggle inherits Rectangle {
         enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => {
-            if root.controlled {
-                root.toggled(!root.on);
-            } else {
-                root.on = !root.on;
-                root.toggled(root.on);
-            }
+            root.flip();
         }
     }
+    keyboard := KeyPress {enabled:root.enabled;activate=>{if root.enabled{root.flip();}}}
+    FocusRing {show:keyboard.has-focus;}
 }
 
 // A thin progress bar, 0..1.
@@ -307,7 +343,7 @@ export component Bar inherits Rectangle {
         height: parent.height;
         border-radius: 2px;
         background: root.tint;
-        animate width { duration: 400ms; easing: ease-out; }
+        animate width { duration: Theme.normal; easing: ease-out; }
     }
 }
 
@@ -399,19 +435,26 @@ export component Button inherits Rectangle {
     in property <bool> enabled: true;
     in property <string> glyph; // optional Segoe Fluent icon before the text
     in property <bool> shield; // нужны права администратора: щит UAC перед текстом
+    // идёт действие кнопки: она остаётся «нажатой» и крутит значок, повторно не нажать
+    in property <bool> busy;
     callback clicked;
     height: 32px;
     min-width: row.preferred-width + 28px;
     accessible-role: button;
     accessible-label: text;
-    accessible-enabled: enabled;
-    accessible-action-default => { if enabled { clicked(); } }
+    accessible-enabled: enabled && !busy;
+    accessible-action-default => { if enabled && !busy { clicked(); } }
     border-radius: Theme.radius-control;
-    background: primary ? (area.pressed ? Theme.accent-hover : Theme.accent) : area.pressed ? Theme.subtle-pressed : area.has-hover ? Theme.subtle : Theme.control;
+    background: primary ? (area.pressed || busy ? Theme.accent-hover : Theme.accent) : area.pressed || busy ? Theme.subtle-pressed : area.has-hover ? Theme.subtle : Theme.control;
     border-width: primary ? 0 : 1px;
     border-color: Theme.control-stroke;
-    opacity: enabled ? 1 : 0.45;
+    opacity: enabled || busy ? 1 : 0.45;
+    animate background { duration: Theme.quick; }
+    property <length> press-offset: Theme.signal && (area.pressed || busy) ? 3px : 0px;
+    animate press-offset { duration: Theme.quick / 2; easing: ease-out; }
     row := HorizontalLayout {
+        padding-top: root.press-offset;
+
         alignment: center;
         spacing: 8px;
         if root.shield && Theme.shield.width > 0: Image {
@@ -420,7 +463,16 @@ export component Button inherits Rectangle {
             height: 16px;
             y: (parent.height - self.height) / 2;
         }
-        if root.glyph != "" || (root.shield && Theme.shield.width == 0): Text {
+        if root.busy: Image {
+            source: Glyphs.refresh;
+            colorize: root.primary ? Theme.on-accent : Theme.text;
+            width: 16px;
+            height: 16px;
+            y: (parent.height - self.height) / 2;
+            // крутится, пока идёт действие; «без движения» в «Оформлении» — стоит на месте
+            transform-rotation: Theme.animated ? mod(animation-tick() / 1ms * 0.36, 360) * 1deg : 0deg;
+        }
+        if !root.busy && (root.glyph != "" || (root.shield && Theme.shield.width == 0)): Text {
             text: root.glyph != "" ? root.glyph : "\u{EA18}";
             color: root.primary ? Theme.on-accent : Theme.text;
             font-family: Theme.icons;
@@ -437,10 +489,12 @@ export component Button inherits Rectangle {
         }
     }
     area := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
+        enabled: root.enabled && !root.busy;
+        mouse-cursor: root.enabled && !root.busy ? pointer : default;
         clicked => { root.clicked(); }
     }
+    keyboard := KeyPress { enabled: root.enabled && !root.busy; activate => { if root.enabled && !root.busy { root.clicked(); } } }
+    FocusRing { show: keyboard.has-focus; }
 }
 
 // A square ghost button with one Fluent glyph; `label` is what screen readers say.
@@ -471,6 +525,8 @@ export component IconButton inherits Rectangle {
         mouse-cursor: root.enabled ? pointer : default;
         clicked => { root.clicked(); }
     }
+    keyboard := KeyPress { enabled: root.enabled; activate => { if root.enabled { root.clicked(); } } }
+    FocusRing { show: keyboard.has-focus; }
 }
 
 // Fluent check box; `partial` draws the dash of a half-checked group.
@@ -484,7 +540,7 @@ export component Check inherits Rectangle {
     // the root stretches to the row height in a layout; the box is centred in it
     width: 18px;
     min-height: 18px;
-    accessible-role: checkbox;
+    accessible-role: checkbox; accessible-enabled: root.enabled;
     accessible-checked: on;
     accessible-label: label;
     accessible-action-default => { toggled(); }
@@ -505,6 +561,8 @@ export component Check inherits Rectangle {
         }
         area := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.toggled(); } }
     }
+    keyboard := KeyPress { enabled: root.enabled; activate => { if root.enabled { root.toggled(); } } }
+    FocusRing { show: keyboard.has-focus; }
 }
 
 // A thin vertical rule between groups of header buttons.
@@ -686,6 +744,8 @@ export component ComboBox inherits Rectangle {
     in property <int> selected;
     in property <bool> enabled: true;
     callback chosen(int);
+    accessible-role: combobox; accessible-enabled: root.enabled; accessible-value: root.selected >= 0 && root.selected < root.options.length ? root.options[root.selected] : "";
+    accessible-action-default => { if root.enabled { popup.show(); } }
     height: 32px;
     border-radius: Theme.radius-control;
     background: area.has-hover ? Theme.subtle : Theme.control;
@@ -763,6 +823,8 @@ export component ComboBox inherits Rectangle {
             }
         }
     }
+    keyboard := KeyPress { enabled: root.enabled; activate => { if root.enabled { popup.show(); } } }
+    FocusRing { show: keyboard.has-focus; }
 }
 
 // A one-line text box with the Fluent underline that turns accent while typing; Enter or leaving

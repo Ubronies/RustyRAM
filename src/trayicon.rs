@@ -45,13 +45,24 @@ pub fn render(pct: u8, level: Level, size_px: i32, light_taskbar: bool) -> HICON
 }
 
 /// ARGB-пиксели значка (строки сверху вниз).
+pub fn render_themed(pct:u8, level:Level, size_px:i32, light_taskbar:bool, palette:u8, simple:bool)->HICON {
+    let s=size_px.max(8);make_icon(&pixels_themed(pct,level,s,light_taskbar,palette,simple),s)
+}
 fn pixels(pct: u8, level: Level, size_px: i32, light_taskbar: bool) -> Vec<u32> {
+    pixels_themed(pct,level,size_px,light_taskbar,0,true)
+}
+fn pixels_themed(pct: u8, level: Level, size_px: i32, light_taskbar: bool, palette:u8, simple:bool) -> Vec<u32> {
     let s = size_px.max(8) as usize;
     let text = pct.min(99).to_string();
     let cov = text_coverage(&text, s as i32);
     // (плашка, цифры) в RGB; на обычном уровне плашки нет — цифры цвета панели задач
     let (plate, ink) = match level {
-        Level::Normal => (None, if light_taskbar { 0x1b1b1f } else { 0xffffff }),
+        Level::Normal => (None, if simple {if light_taskbar {0x1b1b1f}else{0xffffff}} else {
+            match (palette.min(3),light_taskbar) {
+                (0,true)=>0x1763d2,(0,false)=>0x71e6ff,(1,true)=>0x6940c4,(1,false)=>0xc2afff,
+                (2,true)=>0x08745c,(2,false)=>0x83e7c7,(_,true)=>0x945500,(_,false)=>0xffcd88,
+            }
+        }),
         Level::Warn => (Some(0xfc9d5a), 0x000000),
         Level::Danger => (Some(0xc42b1c), 0xffffff),
     };

@@ -1,20 +1,24 @@
 // Поп-ап над треем, как у часов Windows: сколько памяти занято, график за час, кто её ест,
 // состояние службы и одна большая кнопка «Очистить».
+import { Glyphs } from "glyphs.slint";
+import { GlyphTool } from "visuals.slint";
 import { Theme } from "theme.slint";
-import { Caption, Label, Button, IconButton, Link, Bar } from "controls.slint";
+import { Caption, Label, MotionState, FeedbackText, Button, IconButton, Link, Bar } from "controls.slint";
 
 // mb — сколько программа держит в ОЗУ сейчас; badge — итог «Поджать» на несколько секунд
 export struct ProcRow { pid: int, name: string, mb: string, badge: string, badge-ok: bool }
 
 export component Popup inherits Window {
     title: "RustyRAM";
+    icon: Glyphs.mark;
     no-frame: true;
     always-on-top: true;
     in property <bool> acrylic;
-    background: acrylic ? transparent : Theme.card;
+    background: Theme.card;
     default-font-family: Theme.font;
-    width: 340px;
-    height: 548px;
+    width: 392px;
+    in property <length> fit-height: 560px;
+    height: min(560px, fit-height);
 
     in property <int> pct;
     in property <string> used; // «10,1 из 16 ГБ»
@@ -37,6 +41,9 @@ export component Popup inherits Window {
 
     property <color> tint: level == 2 ? Theme.red : level == 1 ? Theme.orange : Theme.accent;
 
+    entry := MotionState {}
+    result := MotionState { event: root.freed + root.freed-ago + (root.busy ? "busy" : "idle"); }
+    public function reveal() { entry.restart(); }
     forward-focus: keys;
     keys := FocusScope {
         key-pressed(e) => {
@@ -44,10 +51,23 @@ export component Popup inherits Window {
             reject
         }
 
-        VerticalLayout {
+        viewport := Flickable {
+        content-width: self.width;
+        content-height: max(content.preferred-height, self.height);
+        content := VerticalLayout {
+            opacity: 0.4 + entry.progress * 0.6;
+            width: viewport.width;
+            height: viewport.content-height;
             padding: 16px;
             spacing: 12px;
 
+            HorizontalLayout {
+                height: 34px; spacing: 10px;
+                Image { source: Glyphs.mark; width: 30px; height: 30px; }
+                Label { text: "RustyRAM"; font-weight: 600; horizontal-stretch: 1; }
+                GlyphTool { icon: Glyphs.settings; label: "Настройки"; clicked => { root.settings(); } }
+                Button { text: "×"; clicked => { root.dismiss(); } }
+            }
             HorizontalLayout {
                 spacing: 8px;
                 VerticalLayout {
@@ -62,12 +82,26 @@ export component Popup inherits Window {
                     Caption { text: "Занято \{root.used}"; }
                 }
                 Rectangle { horizontal-stretch: 1; }
-                IconButton { glyph: "\u{E713}"; label: "Настройки"; clicked => { root.settings(); } }
+                if !Theme.simple: Rectangle {
+                    width: 68px;
+                    Image { source: Glyphs.memory; width: 58px; height: 58px;
+                        x: Theme.signal && chip-hover.has-hover ? 3px : 5px;
+                        y: Theme.signal && chip-hover.has-hover ? 0px : 4px;
+                        animate x,y { duration: Theme.quick; easing: ease-out; }
+                    }
+                    if Theme.signal: Rectangle {
+                        width: 60px; height: 60px; x: 4px; y: 3px; border-radius: 12px;
+                        border-width: 1px; border-color: Theme.accent.with-alpha(chip-hover.has-hover ? 0.6 : 0.2);
+                        animate border-color { duration: Theme.quick; }
+                    }
+                    chip-hover := TouchArea {}
+                }
             }
 
             Bar { value: root.pct / 100; tint: root.tint; }
 
             VerticalLayout {
+                height: 84px;
                 spacing: 4px;
                 Caption { text: "За последний час"; }
                 Rectangle {
@@ -98,13 +132,14 @@ export component Popup inherits Window {
             }
 
             VerticalLayout {
+                height: 20px + root.procs.length * 28px;
                 spacing: 0px;
                 Caption { text: "Больше всего памяти у ваших программ"; }
                 for p in root.procs: HorizontalLayout {
                     height: 28px;
                     spacing: 8px;
                     Label { text: p.name; overflow: elide; horizontal-stretch: 1; }
-                    if p.badge != "": Text {
+                    if p.badge != "": FeedbackText {
                         text: p.badge;
                         color: p.badge-ok ? Theme.green : Theme.orange;
                         font-size: Theme.caption;
@@ -127,7 +162,7 @@ export component Popup inherits Window {
             if root.freed != "": Rectangle {
                 height: 36px;
                 border-radius: Theme.radius-control;
-                background: Theme.subtle;
+                background: Theme.signal ? Theme.accent.with-alpha(0.06 + 0.15 * (1 - result.progress)) : Theme.subtle;
                 HorizontalLayout {
                     padding-left: 10px;
                     padding-right: 10px;
@@ -168,7 +203,7 @@ export component Popup inherits Window {
                 height: 36px;
                 primary: true;
                 text: root.busy ? "Очищаю…" : "Очистить";
-                enabled: !root.busy;
+                busy: root.busy;
                 clicked => { root.clean(); }
             }
 
@@ -180,12 +215,13 @@ export component Popup inherits Window {
                 overflow: elide;
             }
         }
+        }
     }
 
     // тонкая рамка поверх Acrylic, как у системных всплывающих окон
     Rectangle {
         border-width: 1px;
         border-color: Theme.card-stroke;
-        border-radius: 8px;
+        border-radius: Theme.radius;
     }
 }

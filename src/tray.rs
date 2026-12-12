@@ -257,6 +257,19 @@ fn theme_menus() {
 }
 
 unsafe fn menu(h: HWND) {
+    if crate::tray_design::high_contrast() {unsafe{menu_system(h)};return;}
+    let threshold=THRESHOLD.with(Cell::get);let install=CAN_INSTALL.with(Cell::get);
+    slint::Timer::single_shot(Duration::ZERO,move||{
+        if !crate::tray_design::show(threshold,install){unsafe{menu_system(h)}}
+    });
+}
+
+pub(crate) fn dispatch_menu(id:usize) {
+    if (THRESHOLD_ID..THRESHOLD_ID+100).contains(&id){send(TrayCmd::Threshold((id-THRESHOLD_ID)as u32));}
+    else if let Some(cmd)=MENU.iter().find(|e|e.0==id&&id!=0).and_then(|e|e.2){send(cmd);}
+}
+
+unsafe fn menu_system(h: HWND) {
     theme_menus();
     // SAFETY: меню создаём и уничтожаем здесь
     unsafe {
@@ -283,8 +296,7 @@ unsafe fn menu(h: HWND) {
         let id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, null()) as usize;
         DestroyMenu(m);
         PostMessageW(h, WM_NULL, 0, 0); // MSDN: иначе меню при следующем вызове может не закрыться
-        if (THRESHOLD_ID..THRESHOLD_ID + 100).contains(&id) { send(TrayCmd::Threshold((id - THRESHOLD_ID) as u32)); }
-        else if let Some(cmd) = MENU.iter().find(|e| e.0 == id && id != 0).and_then(|e| e.2) { send(cmd); }
+        dispatch_menu(id);
     }
 }
 
