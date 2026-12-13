@@ -33,54 +33,44 @@ export component AppIcon inherits Rectangle {
 }
 
 // Шкала-планка: силуэт модуля памяти, 8 чипов. used — занято программами, cache — кэш Windows (доли от всей памяти).
-export component RamGauge inherits Rectangle {
+export component RamGauge inherits HorizontalLayout {
     in property <float> used;
     in property <float> cache;
-    in property <length> chip-gap: 5px;
-    height: 44px;
+    height: 22px;
+    spacing: 12px;
     accessible-role: progress-indicator;
     accessible-value: round(root.used * 100) + " %";
-    // ушки по бокам — как вырезы на краю планки
-    for side in [0, 1]: Rectangle {
-        x: side == 0 ? 0px : parent.width - 3px;
-        y: (parent.height - 12px) / 2;
-        width: 3px; height: 12px; border-radius: 1px;
-        background: Theme.accent.with-alpha(0.7);
-    }
-    frame := Rectangle {
-        x: 3px; width: parent.width - 6px;
-        border-radius: 8px;
-        border-width: 2px;
-        border-color: Theme.accent.with-alpha(0.75);
-        background: Theme.chip-empty;
-        HorizontalLayout {
-            padding: 6px; spacing: root.chip-gap;
-            for i in [0, 1, 2, 3, 4, 5, 6, 7]: chip := Rectangle {
-                property <float> u: max(0, min(1, root.used * 8 - i));
-                property <float> c: max(0, min(1, (root.used + root.cache) * 8 - i)) - self.u;
-                border-radius: 3px;
-                border-width: 1px;
-                border-color: self.u + self.c > 0 ? transparent : Theme.card-stroke;
-                clip: true;
-                if chip.c > 0: Rectangle {
-                    x: chip.width * chip.u; width: chip.width * chip.c;
-                    background: Theme.accent.with-alpha(0.28);
-                    clip: true;
-                    Path {
-                        width: 40px; height: parent.height; x: 0;
-                        viewbox-width: 40; viewbox-height: 30;
-                        commands: "M -30 30 L 0 0 M -20 30 L 10 0 M -10 30 L 20 0 M 0 30 L 30 0 M 10 30 L 40 0 M 20 30 L 50 0";
-                        stroke: Theme.accent.with-alpha(0.8);
-                        stroke-width: 1px;
-                    }
-                }
-                Rectangle {
-                    x: 0; width: chip.width * chip.u;
-                    background: @linear-gradient(0deg, Theme.chip-from 0%, Theme.chip-to 100%);
-                    animate width { duration: Theme.normal; easing: ease-out; }
-                }
+    track := Rectangle {
+        height: 14px; y: (parent.height - self.height) / 2;
+        border-radius: self.height / 2;
+        background: Theme.track;
+        clip: true;
+        Rectangle {
+            x: track.width * root.used;
+            width: track.width * max(0, min(root.cache, 1 - root.used));
+            background: Theme.accent.with-alpha(0.25);
+            clip: true;
+            Path {
+                width: 400px; height: parent.height; x: 0;
+                viewbox-width: 400; viewbox-height: 14; fit: fill;
+                commands: "M -14 14 L 0 0 M -6 14 L 8 0 M 2 14 L 16 0 M 10 14 L 24 0 M 18 14 L 32 0 M 26 14 L 40 0 M 34 14 L 48 0 M 42 14 L 56 0 M 50 14 L 64 0 M 58 14 L 72 0 M 66 14 L 80 0 M 74 14 L 88 0 M 82 14 L 96 0 M 90 14 L 104 0 M 98 14 L 112 0 M 106 14 L 120 0 M 114 14 L 128 0 M 122 14 L 136 0 M 130 14 L 144 0 M 138 14 L 152 0 M 146 14 L 160 0 M 154 14 L 168 0 M 162 14 L 176 0 M 170 14 L 184 0 M 178 14 L 192 0 M 186 14 L 200 0 M 194 14 L 208 0 M 202 14 L 216 0 M 210 14 L 224 0 M 218 14 L 232 0 M 226 14 L 240 0 M 234 14 L 248 0 M 242 14 L 256 0 M 250 14 L 264 0 M 258 14 L 272 0 M 266 14 L 280 0 M 274 14 L 288 0 M 282 14 L 296 0 M 290 14 L 304 0 M 298 14 L 312 0 M 306 14 L 320 0 M 314 14 L 328 0 M 322 14 L 336 0 M 330 14 L 344 0 M 338 14 L 352 0 M 346 14 L 360 0 M 354 14 L 368 0 M 362 14 L 376 0 M 370 14 L 384 0 M 378 14 L 392 0 M 386 14 L 400 0 M 394 14 L 408 0";
+                stroke: Theme.accent.with-alpha(0.7);
+                stroke-width: 1px;
             }
         }
+        Rectangle {
+            x: 0; width: track.width * root.used;
+            border-radius: track.border-radius;
+            background: Theme.button;
+            animate width { duration: Theme.normal; easing: ease-out; }
+        }
+    }
+    Text {
+        text: round(root.used * 100) + " %";
+        font-size: 15px; font-weight: 600;
+        color: Theme.text;
+        vertical-alignment: center;
+        min-width: 40px; horizontal-alignment: right;
     }
 }
 
@@ -95,7 +85,7 @@ component LegendItem inherits HorizontalLayout {
         border-radius: 2px;
         border-width: root.kind == 2 ? 1px : 0px;
         border-color: Theme.strong-stroke;
-        background: root.kind == 0 ? Theme.accent : root.kind == 1 ? Theme.accent.with-alpha(0.35) : transparent;
+        background: root.kind == 0 ? Theme.button : root.kind == 1 ? Theme.accent.with-alpha(0.35) : Theme.track;
     }
     Caption { text: root.text; wrap: no-wrap; vertical-alignment: center; }
 }

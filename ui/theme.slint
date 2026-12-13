@@ -49,7 +49,7 @@ export global Theme {
     in property <image> shield;
     // огонёк службы: голубой — работает, розовый — не установлена или устарела, красный — остановлена
     public pure function svc-color(s: int) -> color {
-        s == 1 ? green : s == 4 || s == 7 ? red : s == 0 || s == 5 ? tertiary : orange
+        s == 1 ? (dark ? #4cc38a : #1f9d5c) : s == 4 || s == 7 ? red : s == 0 || s == 5 ? tertiary : orange
     }
     out property <color> skeleton: dark ? #ffffff17 : #00000012;
     out property <color> thumb: #ffffff;

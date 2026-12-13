@@ -239,7 +239,7 @@ component OverviewPage inherits VerticalLayout {
                 }
                 VerticalLayout {
                     alignment: center; spacing: 10px; horizontal-stretch: 1;
-                    RamGauge { used: Cfg.ram; cache: Cfg.cache; height: 48px; }
+                    RamGauge { used: Cfg.ram; cache: Cfg.cache; }
                     GaugeLegend { used: Cfg.used-gb; cache: Cfg.cache-gb; free: Cfg.free-gb; }
                 }
                 VerticalLayout {
