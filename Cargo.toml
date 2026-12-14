@@ -1,6 +1,6 @@
 [package]
 name = "rustyram"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 description = "Очистка памяти для Windows: трей, служба-помощник"
 license = "MIT"

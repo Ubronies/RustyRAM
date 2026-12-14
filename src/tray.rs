@@ -230,7 +230,7 @@ fn send(cmd: TrayCmd) {
 
 const MENU: &[(usize, &str, Option<TrayCmd>)] = &[
     (1, "Очистить память", Some(TrayCmd::Clean)),
-    (2, "Настройки", Some(TrayCmd::Settings)),
+    (2, "Открыть RustyRAM", Some(TrayCmd::Settings)),
     (0, "", None),
     (3, "Проверить обновления", Some(TrayCmd::CheckUpdates)),
     (4, "Установить в «Пуск»", Some(TrayCmd::Install)),
@@ -256,20 +256,13 @@ fn theme_menus() {
     }
 }
 
-unsafe fn menu(h: HWND) {
-    if crate::tray_design::high_contrast() {unsafe{menu_system(h)};return;}
-    let threshold=THRESHOLD.with(Cell::get);let install=CAN_INSTALL.with(Cell::get);
-    slint::Timer::single_shot(Duration::ZERO,move||{
-        if !crate::tray_design::show(threshold,install){unsafe{menu_system(h)}}
-    });
-}
-
 pub(crate) fn dispatch_menu(id:usize) {
     if (THRESHOLD_ID..THRESHOLD_ID+100).contains(&id){send(TrayCmd::Threshold((id-THRESHOLD_ID)as u32));}
     else if let Some(cmd)=MENU.iter().find(|e|e.0==id&&id!=0).and_then(|e|e.2){send(cmd);}
 }
 
-unsafe fn menu_system(h: HWND) {
+// Меню — родное Windows: своё окно-меню закрывалось само, когда система не отдавала ему фокус.
+unsafe fn menu(h: HWND) {
     theme_menus();
     // SAFETY: меню создаём и уничтожаем здесь
     unsafe {

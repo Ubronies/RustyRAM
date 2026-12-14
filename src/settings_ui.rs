@@ -277,7 +277,7 @@ fn wire(app: &Shared, w: &SettingsWindow) {
     w.global::<Theme>().on_appearance_changed(|| app::APP.with(|a| if let Some(app) = a.borrow().as_ref() && let Some(w) = win() {
         let t = w.global::<Theme>();
         app.borrow_mut().settings.appearance = rustyram::settings::Appearance {
-            palette: t.get_palette().clamp(0, 3) as u8, brightness: t.get_brightness().clamp(0, 2) as u8, motion: t.get_motion(),
+            brightness: t.get_brightness().clamp(0, 2) as u8, motion: t.get_motion(),
             tray: t.get_tray_mode().clamp(0, 1) as u8, tray_frame: t.get_tray_frame().clamp(0, 2) as u8,
         };
         app::invalidate_icon(app);

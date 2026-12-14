@@ -6,7 +6,7 @@ import { KeyPress, FocusRing } from "a11y.slint";
 import { Theme } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
 
-// Отклик на событие: «Лёд» спокойный — без вспышек, прогресс всегда 1. Оставлен ради общих мест вызова.
+// Отклик на событие: тема спокойная — без вспышек, прогресс всегда 1. Оставлен ради общих мест вызова.
 export component MotionState inherits Rectangle {
     width: 0px; height: 0px;
     in property <string> event;
@@ -52,15 +52,11 @@ export component Icon inherits Text {
     vertical-alignment: center;
 }
 
-// Стеклянная карточка: полупрозрачная заливка, светлая кромка, мягкая тень.
 export component Card inherits Rectangle {
-    background: Theme.glass;
-    border-radius: Theme.radius + 2px;
+    background: Theme.card;
+    border-radius: Theme.radius;
     border-width: 1px;
     border-color: Theme.card-stroke;
-    drop-shadow-blur: 18px;
-    drop-shadow-offset-y: 4px;
-    drop-shadow-color: Theme.card-shadow;
 }
 
 export component Link inherits Text {
@@ -339,7 +335,7 @@ export component Bar inherits Rectangle {
         height: parent.height;
         border-radius: parent.border-radius;
         // обычная полоса — тем же переливом, что кольцо и шкала; свой цвет — как задан
-        background: root.tint == Theme.accent ? @linear-gradient(90deg, Theme.chip-from 0%, Theme.chip-to 100%) : root.tint;
+        background: root.tint;
         animate width { duration: Theme.normal; easing: ease-out; }
     }
 }
@@ -445,7 +441,7 @@ export component Button inherits Rectangle {
     border-radius: Theme.radius-control;
     background: primary ? (area.pressed || busy ? Theme.button.darker(0.1) : area.has-hover ? Theme.button-hover : Theme.button) : area.pressed || busy ? Theme.subtle-pressed : area.has-hover ? Theme.subtle : Theme.control;
     border-width: 1px;
-    border-color: primary ? Theme.button-edge : Theme.control-stroke;
+    border-color: primary ? transparent : Theme.control-stroke;
     opacity: enabled || busy ? 1 : 0.45;
     animate background { duration: Theme.quick; }
     row := HorizontalLayout {
@@ -784,13 +780,13 @@ export component ComboBox inherits Rectangle {
         y: root.height + 2px;
         width: root.width;
         Rectangle {
-            background: Theme.card;
+            background: Theme.solid;
             border-radius: Theme.radius;
             border-width: 1px;
             border-color: Theme.control-stroke;
-            drop-shadow-blur: 12px;
-            drop-shadow-offset-y: 4px;
-            drop-shadow-color: Theme.card-shadow;
+            drop-shadow-blur: 16px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: #00000042;
         }
         VerticalLayout {
             padding: 4px;

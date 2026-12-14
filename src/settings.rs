@@ -84,8 +84,6 @@ pub fn normalize_exclude(v: &[String]) -> Vec<String> {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(default)]
 pub struct Appearance {
-    /// оттенок акцента 0..3
-    pub palette: u8,
     /// 0 — как в Windows, 1 — тёмная, 2 — светлая
     pub brightness: u8,
     pub motion: bool,
@@ -95,11 +93,10 @@ pub struct Appearance {
     pub tray_frame: u8,
 }
 impl Default for Appearance {
-    fn default() -> Self { Self { palette: 0, brightness: 0, motion: true, tray: 1, tray_frame: 0 } }
+    fn default() -> Self { Self { brightness: 0, motion: true, tray: 1, tray_frame: 0 } }
 }
 impl Appearance {
     pub fn clamped(mut self) -> Self {
-        self.palette = self.palette.min(3);
         self.brightness = self.brightness.min(2);
         self.tray = self.tray.min(1);
         self.tray_frame = self.tray_frame.min(2);
@@ -392,13 +389,13 @@ mod appearance_tests {
         assert_eq!(s.appearance,Appearance::default());assert_eq!(s.hotkey,"Ctrl+F7");assert!(!s.notify);assert_eq!(s.auto.threshold_pct,85);
     }
     #[test] fn appearance_round_trip_is_ui_only() {
-        let s=Settings { appearance: Appearance{palette:2,brightness:2,motion:false,tray:0,tray_frame:2}, ..Settings::default() };
+        let s=Settings { appearance: Appearance{brightness:2,motion:false,tray:0,tray_frame:2}, ..Settings::default() };
         let encoded=serde_json::to_string(&s).unwrap();let restored:Settings=serde_json::from_str(&encoded).unwrap();assert_eq!(s,restored);
         assert!(!serde_json::to_string(&ServiceConfig::default()).unwrap().contains("appearance"));
-        let c=Appearance{palette:255,brightness:255,tray:9,tray_frame:9,..Appearance::default()}.clamped();
-        assert_eq!((c.palette,c.brightness,c.tray,c.tray_frame),(3,2,1,2));
+        let c=Appearance{brightness:255,tray:9,tray_frame:9,..Appearance::default()}.clamped();
+        assert_eq!((c.brightness,c.tray,c.tray_frame),(2,1,2));
         // настройки дизайна 0.2.0 (стили, эмблемы) читаются без ошибок, лишнее забывается
         let old:Settings=serde_json::from_str(r#"{"appearance":{"simple":true,"signal":false,"palette":1,"icon_family":2,"brightness":1,"motion":true}}"#).unwrap();
-        assert_eq!(old.appearance,Appearance{palette:1,brightness:1,..Appearance::default()});
+        assert_eq!(old.appearance,Appearance{brightness:1,..Appearance::default()});
     }
 }

@@ -81,7 +81,7 @@ export component Popup inherits Window {
                 Caption { text: "Занято \{root.used}"; font-size: 13px; }
             }
 
-            RamGauge { used: root.pct / 100; cache: root.cache; }
+            RamGauge { used: root.pct / 100; cache: root.cache; show-pct: false; }
             GaugeLegend { used: root.used-gb; cache: root.cache-gb; free: root.free-gb; spacing: 12px; }
 
             VerticalLayout {

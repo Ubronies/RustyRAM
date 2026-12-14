@@ -50,12 +50,12 @@ export component RamGauge inherits HorizontalLayout {
         Rectangle {
             x: track.width * root.used;
             width: track.width * max(0, min(root.cache, 1 - root.used));
-            background: Theme.chip-to.with-alpha(0.55);
+            background: Theme.accent.with-alpha(0.4);
             animate x, width { duration: Theme.normal; easing: ease-out; }
         }
         Rectangle {
             x: 0; width: track.width * root.used;
-            background: @linear-gradient(90deg, Theme.chip-from 0%, Theme.chip-to.mix(Theme.chip-from, 0.6) 100%);
+            background: Theme.accent;
             animate width { duration: Theme.normal; easing: ease-out; }
         }
     }
@@ -68,20 +68,8 @@ export component RamGauge inherits HorizontalLayout {
     }
 }
 
-// Фон окна: глубокий градиент и два мягких пятна света — за ними «стекло» карточек.
-export component Backdrop inherits Rectangle {
-    background: Theme.backdrop-brush;
-    Rectangle {
-        x: parent.width * 0.45; y: -parent.height * 0.25;
-        width: parent.width * 0.8; height: parent.width * 0.8;
-        background: @radial-gradient(circle, Theme.glow.with-alpha(Theme.dark ? 0.42 : 0.55) 0%, Theme.glow.with-alpha(0) 70%);
-    }
-    Rectangle {
-        x: -parent.width * 0.25; y: parent.height * 0.45;
-        width: parent.width * 0.7; height: parent.width * 0.7;
-        background: @radial-gradient(circle, Theme.glow.with-alpha(Theme.dark ? 0.26 : 0.40) 0%, Theme.glow.with-alpha(0) 70%);
-    }
-}
+// Фон окна — ровный, как у «Параметров» Windows.
+export component Backdrop inherits Rectangle { background: Theme.backdrop; }
 
 // Кольцо загрузки: дуга 270° с разрывом внизу, в середине — процент и подпись.
 export component RingGauge inherits Rectangle {
@@ -111,7 +99,7 @@ export component RingGauge inherits Rectangle {
         width: parent.width; height: parent.height;
         viewbox-width: 100; viewbox-height: 100;
         commands: arc(a1, root.v * 270 > 180);
-        stroke: @linear-gradient(0deg, Theme.chip-from 0%, Theme.chip-to 100%);
+        stroke: Theme.accent;
         stroke-width: 9px; stroke-line-cap: round;
     }
     // подписи — в верхних двух третях: внизу разрыв дуги, туда текст не заходит
@@ -194,14 +182,14 @@ export component HourChart inherits Rectangle {
         x: root.left; width: root.width - root.left; height: root.plot;
         viewbox-width: 308; viewbox-height: 64; fit: fill;
         commands: root.area;
-        fill: @linear-gradient(180deg, Theme.chip-to.with-alpha(0.40) 0%, Theme.chip-to.with-alpha(0.03) 100%);
+        fill: @linear-gradient(180deg, Theme.accent.with-alpha(0.30) 0%, Theme.accent.with-alpha(0.02) 100%);
         stroke-width: 0px;
     }
     Path {
         x: root.left; width: root.width - root.left; height: root.plot;
         viewbox-width: 308; viewbox-height: 64; fit: fill;
         commands: root.line;
-        stroke: Theme.chip-to;
+        stroke: Theme.accent;
         fill: transparent;
         stroke-width: 1.6px;
     }
@@ -221,15 +209,15 @@ component TrayPreview inherits HorizontalLayout {
         width: 96px; height: 52px;
         border-radius: Theme.radius-control;
         border-width: 1px; border-color: Theme.control-stroke;
-        background: t.light ? #e8edf2 : #1c2630;
+        background: t.light ? #eeeeee : #1c1c1c;
         accessible-role: button;
         accessible-label: "Значок в трее, " + (t.light ? "светлая" : "тёмная") + " панель задач. Щёлкните, чтобы сменить вид";
         accessible-action-default => { root.next(); }
         HorizontalLayout {
             alignment: center; spacing: 12px;
-            Text { text: "^"; color: t.light ? #3a4854 : #c8d2da; font-size: 12px; vertical-alignment: center; }
+            Text { text: "^"; color: t.light ? #1b1b1b : #ffffff; font-size: 12px; vertical-alignment: center; }
             Image { source: t.light ? Theme.tray-on-light : Theme.tray-on-dark; width: 24px; height: 24px; y: (parent.height - self.height) / 2; }
-            Text { text: "РУС"; color: t.light ? #3a4854 : #c8d2da; font-size: 10px; vertical-alignment: center; }
+            Text { text: "РУС"; color: t.light ? #1b1b1b : #ffffff; font-size: 10px; vertical-alignment: center; }
         }
         TouchArea { mouse-cursor: pointer; clicked => { root.next(); } }
     }
@@ -249,11 +237,11 @@ component ThemeTile inherits Rectangle {
         padding: 10px; spacing: 8px;
         Rectangle {
             border-radius: 6px; clip: true;
-            background: root.kind == 2 ? #f1f5fa : #172431;
-            if root.kind == 0: Rectangle { x: parent.width / 2; width: parent.width / 2; background: #f1f5fa; }
-            Rectangle { x: 8px; y: 8px; width: 22px; height: parent.height - 16px; border-radius: 3px; background: root.kind == 2 ? #ffffff : #22344a; }
-            Rectangle { x: 38px; y: 8px; width: parent.width - 46px; height: 12px; border-radius: 3px; background: #2f7ab5; }
-            Rectangle { x: 38px; y: 26px; width: (parent.width - 46px) * 0.6; height: 8px; border-radius: 3px; background: #5fb0e8; }
+            background: root.kind == 2 ? #f3f3f3 : #202020;
+            if root.kind == 0: Rectangle { x: parent.width / 2; width: parent.width / 2; background: #f3f3f3; }
+            Rectangle { x: 8px; y: 8px; width: 22px; height: parent.height - 16px; border-radius: 3px; background: root.kind == 2 ? #ffffff : #2c2c2c; }
+            Rectangle { x: 38px; y: 8px; width: parent.width - 46px; height: 12px; border-radius: 3px; background: root.kind == 2 ? #005fb8 : #60cdff; }
+            Rectangle { x: 38px; y: 26px; width: (parent.width - 46px) * 0.6; height: 8px; border-radius: 3px; background: #8a8a8a; }
         }
         Text { text: root.title; color: Theme.text; font-size: Theme.body; horizontal-alignment: center; }
     }
@@ -278,28 +266,6 @@ export component AppearancePage inherits VerticalLayout {
         }
     }
     Card {
-        VerticalLayout {
-            padding: 16px; spacing: 12px;
-            Label { text: "Цвет акцента"; font-weight: 600; }
-            HorizontalLayout {
-                spacing: 10px; alignment: start;
-                for v[i] in [{name: "Небо", color: #5fb0e8}, {name: "Лёд", color: #8fd3f0}, {name: "Глубина", color: #7aa8f0}, {name: "Сумерки", color: #a9b2f0}]: Rectangle {
-                    width: 76px; height: 64px; border-radius: Theme.radius-control;
-                    border-width: Theme.palette == i ? 2px : 1px;
-                    border-color: Theme.palette == i ? Theme.accent : Theme.control-stroke;
-                    background: sw.has-hover ? Theme.subtle : transparent;
-                    accessible-role: button; accessible-label: "Акцент " + v.name; accessible-checked: Theme.palette == i;
-                    accessible-action-default => { Theme.palette = i; Theme.appearance-changed(); }
-                    Rectangle { x: (parent.width - 26px) / 2; y: 9px; width: 26px; height: 26px; border-radius: 6px; background: v.color; }
-                    Text { text: v.name; y: 40px; width: parent.width; horizontal-alignment: center; color: Theme.text; font-size: 11px; }
-                    sw := TouchArea { mouse-cursor: pointer; clicked => { Theme.palette = i; Theme.appearance-changed(); } }
-                    swk := KeyPress { activate => { Theme.palette = i; Theme.appearance-changed(); } }
-                    FocusRing { show: swk.has-focus; }
-                }
-            }
-        }
-    }
-    Card {
         HorizontalLayout {
             padding: 16px; spacing: 16px;
             VerticalLayout {
@@ -316,7 +282,7 @@ export component AppearancePage inherits VerticalLayout {
                         enabled: Theme.tray-mode == 1;
                         changed(i) => { Theme.tray-frame = i; Theme.appearance-changed(); } }
                 }
-                Caption { text: "Когда памяти мало, цифры встают на розовую плашку, когда совсем мало — на красную. Щёлкните по превью, чтобы перебрать виды."; }
+                Caption { text: "Когда памяти мало, цифры встают на жёлтую плашку, когда совсем мало — на красную. Щёлкните по превью, чтобы перебрать виды."; }
             }
             VerticalLayout { alignment: start; TrayPreview {} }
         }

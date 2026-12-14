@@ -1,4 +1,4 @@
-//! Значок в трее: эмблема или процент занятой памяти цифрами; при нехватке памяти цифры — на розовой или красной плашке.
+//! Значок в трее: эмблема или процент занятой памяти цифрами; при нехватке памяти цифры — на жёлтой или красной плашке.
 use crate::mem::Status;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::UI::WindowsAndMessaging::HICON;
@@ -131,15 +131,15 @@ pub fn mark_pixels(size_px: i32, spark: bool) -> Vec<u32> {
 }
 
 /// Цифры: белые; на светлой панели без плашки — тёмно-синие, иначе их не видно.
-/// Мало памяти — плашка цвета языка, совсем мало — розово-красная.
+/// Мало памяти — жёлтая плашка, совсем мало — красная: системные цвета Windows.
 fn digit_pixels(pct: u8, level: Level, size_px: i32, light_taskbar: bool, frame: u8) -> Vec<u32> {
-    const NAVY: u32 = 0x12283a;
+    const NAVY: u32 = 0x1b1b1b;
     let s = size_px.max(8) as usize;
     let t = (s / 16).max(1) as f32; // толщина рамки
     let (plate, ink, ring) = match level {
-        Level::Warn => (Some(0xeeadb3), NAVY, false),
-        Level::Danger => (Some(0xe5737d), 0xffffff, false),
-        Level::Normal if frame == 2 => (Some(0x2d6588), 0xffffff, false),
+        Level::Warn => (Some(0xfce100), NAVY, false),
+        Level::Danger => (Some(0xc42b1c), 0xffffff, false),
+        Level::Normal if frame == 2 => (Some(0x0078d4), 0xffffff, false),
         Level::Normal => (None, if light_taskbar { NAVY } else { 0xffffff }, frame == 1),
     };
     let room = if plate.is_some() || ring { s as i32 - 2 * t as i32 - 1 } else { s as i32 + 1 };

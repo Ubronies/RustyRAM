@@ -712,7 +712,7 @@ component AboutPage inherits VerticalLayout {
                 Text { text: "RustyRAM"; color: Theme.text; font-family: Theme.display-font; font-size: 28px; font-weight: 700; horizontal-alignment: center; }
                 HorizontalLayout { alignment: center; Pill { text: "Версия " + Cfg.version; tint: Theme.accent; } }
                 Caption { text: "Очистка оперативной памяти для Windows 10 и 11 — одним нажатием или сама по расписанию."; horizontal-alignment: center; }
-                // фирменные цвета пасхалки: пасть дракона → язык, одинаковые в обеих темах
+                // пасхалка: фирменные цвета дракона Rusty, одинаковые в обеих темах
                 if root.egg: Rectangle {
                     height: 64px;
                     border-radius: 12px;
@@ -840,16 +840,15 @@ component SettingsPage inherits VerticalLayout {
     if Cfg.settings-tab == 2: AboutPage {}
 }
 
-// Эмблема в шапке меню: крупнее, с ледяным свечением. Пока идёт очистка — прищуривается,
-// когда памяти совсем мало (от 90 %) — светится розовым.
+// Эмблема в шапке меню. Пока идёт очистка — прищуривается, когда памяти совсем мало (от 90 %) — красная рамка.
 component Mascot inherits Rectangle {
     property <bool> alarm: Cfg.ram >= 0.9;
     width: 48px; height: 48px;
-    border-radius: 12px;
-    background: Theme.dark ? #12283a : #e3eef5;
-    drop-shadow-blur: 14px;
-    drop-shadow-color: (alarm ? #eeadb3 : #cdf4ff).with-alpha(Theme.dark ? 0.55 : 0.9);
-    animate drop-shadow-color { duration: Theme.normal; }
+    border-radius: Theme.radius;
+    background: Theme.control;
+    border-width: 1px;
+    border-color: alarm ? Theme.red : Theme.control-stroke;
+    animate border-color { duration: Theme.normal; }
     Image { source: Cfg.busy ? Glyphs.mark-squint : Glyphs.mark; width: 40px; height: 40px; image-rendering: pixelated; }
 }
 

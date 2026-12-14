@@ -79,11 +79,6 @@ pub(crate) fn anchor() -> (windows_sys::Win32::Foundation::RECT, windows_sys::Wi
     }
 }
 
-/// Consumed by the next Slint window on the UI thread.
-pub(crate) fn prepare_placement(place: Option<(i32, i32, u32, u32)>) {
-    PLACE.with(|p| p.set(place));
-}
-
 /// Тёмная тема окна, Acrylic как у системных всплывающих окон и скруглённые углы (Windows 11; на 10 — false).
 fn chrome(w: &slint::Window, dark: bool) -> bool {
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;

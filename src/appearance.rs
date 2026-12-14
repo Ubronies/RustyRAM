@@ -6,7 +6,6 @@ pub(crate) fn apply(theme: crate::Theme<'_>, prefs: rustyram::settings::Appearan
         2 => false,
         _ => rustyram::winsys::system_dark(),
     });
-    theme.set_palette(p.palette as i32);
     theme.set_brightness(p.brightness as i32);
     theme.set_tray_mode(p.tray as i32);
     theme.set_tray_frame(p.tray_frame as i32);
