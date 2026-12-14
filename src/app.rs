@@ -41,7 +41,7 @@ pub fn clean_now(areas: Areas, exclude: &[String]) -> Cleaned {
             Ok(_) => note = Some("Системную очистку делает служба сама; вручную — только администратор"),
             Err(SvcErr::Outdated { .. }) => note = Some("Служба устарела — переустановите её"),
             Err(SvcErr::Newer { .. }) => note = Some("Служба новее программы — обновите программу"),
-            Err(_) => note = Some("Без службы чищу только ваши программы"),
+            Err(_) => note = Some("Без службы очищаются только ваши программы"),
         }
     }
     if areas.own_ws || areas.all_ws { clean::own_processes(exclude); }

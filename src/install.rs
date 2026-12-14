@@ -114,7 +114,7 @@ pub fn take_over() -> bool {
             crate::tray::ask_running_to_quit();
             match install_elevated().and_then(|exe| launch(&exe, if first { SETTINGS_ARG } else { "" })) {
                 Ok(()) => true,
-                Err(e) => { message(&format!("Не удалось установить RustyRAM: {e}\n\nРаботаю отсюда."), MB_OK | MB_ICONINFORMATION); false }
+                Err(e) => { message(&format!("Не удалось установить RustyRAM: {e}\n\nПрограмма продолжит работать из этой папки."), MB_OK | MB_ICONINFORMATION); false }
             }
         }
     }

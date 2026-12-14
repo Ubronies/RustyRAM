@@ -125,7 +125,7 @@ component LegendItem inherits HorizontalLayout {
     alignment: start;
     Rectangle {
         width: 10px; height: 10px; y: (parent.height - self.height) / 2;
-        border-radius: 2px;
+        border-radius: 5px;
         border-width: root.kind == 2 ? 1px : 0px;
         border-color: Theme.strong-stroke;
         background: root.kind == 0 ? Theme.button : root.kind == 1 ? Theme.accent.with-alpha(0.35) : Theme.track;

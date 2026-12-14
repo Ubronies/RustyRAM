@@ -49,9 +49,9 @@ export global Theme {
     out property <color> yellow: orange;
     // щит UAC из Windows (ставит Rust); пусто — рисуем знак шрифтом
     in property <image> shield;
-    // огонёк службы: зелёный — работает, жёлтый — не установлена или устарела, красный — остановлена
+    // огонёк службы: зелёный — работает, серый — не установлена, жёлтый — устарела, красный — остановлена
     public pure function svc-color(s: int) -> color {
-        s == 1 ? green : s == 4 || s == 7 ? red : s == 0 || s == 5 ? tertiary : orange
+        s == 1 ? green : s == 4 || s == 7 ? red : s == 0 || s == 5 || s == 2 ? tertiary : orange
     }
     out property <color> skeleton: dark ? #ffffff17 : #00000012;
     out property <color> thumb: #ffffff;

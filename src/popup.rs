@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 /// Размер окна в логических пикселях — как в popup.slint.
-const SIZE: (f32, f32) = (392.0, 600.0);
+const SIZE: (f32, f32) = (392.0, 628.0);
 /// Размер графика — как в popup.slint (ширина окна минус поля).
 const GRAPH: (f32, f32) = (308.0, 64.0);
 const MB: u64 = 1024 * 1024;
@@ -258,7 +258,7 @@ pub fn refresh(app: &Shared) {
 /// Подсказка под кнопкой: что будет почищено при нынешней службе и правах.
 fn hint(svc: i32, admin: bool, needs_service: bool) -> &'static str {
     match (svc, needs_service) {
-        (2 | 4 | 7, true) => "Без службы чищу только ваши программы",
+        (2 | 4 | 7, true) => "Без службы очищаются только ваши программы",
         (3, _) => "Служба устарела — обновите её",
         (6, _) => "Служба новее программы — обновите программу",
         (1, true) if !admin => "Системную память чистит служба сама, вручную — администратор",
@@ -349,7 +349,7 @@ mod tests {
             let w = Popup::new().unwrap();
             w.global::<Theme>().set_dark(dark);
             w.global::<Theme>().set_motion(false);
-            w.window().set_size(slint::PhysicalSize::new(392, 600));
+            w.window().set_size(slint::PhysicalSize::new(392, 628));
             w.set_freed("2,4\u{a0}ГБ".into());
             w.set_freed_ago("только что".into());
             w.set_pct(83);
@@ -375,10 +375,10 @@ mod tests {
             w.set_busy(dark); // тёмный снимок — с кнопкой «Очищаю…»
             w.set_note(hint(2, false, true).into());
             w.show().unwrap();
-            let px = crate::test_ui::render(392, 600);
+            let px = crate::test_ui::render(392, 628);
             let bg = px[392 * 2 + 196];
             assert!(px.iter().filter(|p| **p != bg).count() > 5000, "почти пусто");
-            crate::test_ui::save_bmp(&format!("{}/target/popup-{}.bmp", env!("CARGO_MANIFEST_DIR"), if dark { "dark" } else { "light" }), 392, 600, &px);
+            crate::test_ui::save_bmp(&format!("{}/target/popup-{}.bmp", env!("CARGO_MANIFEST_DIR"), if dark { "dark" } else { "light" }), 392, 628, &px);
         }
     }
 
@@ -411,7 +411,7 @@ mod tests {
 
     #[test]
     fn hint_by_service() {
-        assert_eq!(hint(2, false, true), "Без службы чищу только ваши программы");
+        assert_eq!(hint(2, false, true), "Без службы очищаются только ваши программы");
         assert_eq!(hint(2, false, false), "");
         assert_eq!(hint(1, true, true), "");
         assert!(hint(1, false, true).contains("администратор"));

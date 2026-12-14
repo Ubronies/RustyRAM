@@ -1,4 +1,4 @@
-//! Окно настроек: «Обзор и Очистка», «Процессы», «Автоматизация», «Настройки» (Общие, Вид, О программе).
+//! Окно настроек: «Обзор и очистка», «Процессы», «Автоматизация», «Настройки» (Общие, Вид, О программе).
 //! Всё применяется сразу. Правила автоочистки одни на программу и службу.
 //! Окно живёт, только пока открыто: закрыли — уничтожаем и отдаём память системе, как поп-ап.
 use crate::app::{self, Shared};
@@ -438,7 +438,7 @@ pub fn refresh(app: &Shared) {
         cfg.set_proc_sort(key);
         cfg.set_proc_asc(asc);
         cfg.set_chip(chip);
-        cfg.set_proc_footer(format!("Показано: {} программ, {} · в ОЗУ у них {}", list.len(), processes(n), crate::popup::fmt_size(in_ram)).into());
+        cfg.set_proc_footer(format!("Программ: {}, {}, в ОЗУ у них {}", list.len(), processes(n), crate::popup::fmt_size(in_ram)).into());
         let open = OPEN.with(|o| o.borrow().clone());
         let name = |n: &str| n.strip_suffix(".exe").or(n.strip_suffix(".EXE")).unwrap_or(n).to_string();
         let mut items: Vec<ProcItem> = vec![];
@@ -457,7 +457,7 @@ pub fn refresh(app: &Shared) {
                 for p in &g.procs {
                     let (badge, badge_ok) = a.badge(p.pid);
                     items.push(ProcItem {
-                        pid: p.pid as i32, key: g.key.as_str().into(), name: format!("PID {}", p.pid).into(), count: 1, child: true, expanded: false,
+                        pid: p.pid as i32, key: g.key.as_str().into(), name: format!("{}, PID {}", g.name, p.pid).into(), count: 1, child: true, expanded: false,
                         excluded: false, leak: a.leaks.contains(&p.pid),
                         mb: crate::popup::fmt_size(p.private).into(), ws: crate::popup::fmt_size(p.ws).into(), swap: crate::popup::fmt_size(p.swapped()).into(),
                         badge: badge.into(), badge_ok, icon: Default::default(), share: p.ws as f32 / top as f32,
@@ -578,7 +578,7 @@ fn offer(r: update::Release) -> String {
 
 /// Кнопка «Проверить обновления» (и пункт трея).
 pub fn check_updates() {
-    set_update("Проверяю обновления…".into(), true);
+    set_update("Проверка обновлений…".into(), true);
     std::thread::spawn(|| {
         let r = update::latest();
         let _ = slint::invoke_from_event_loop(move || {
@@ -613,7 +613,7 @@ pub fn check_updates_quietly() {
 /// Потом — запустить новую копию и уйти.
 fn apply_update() {
     let Some(rel) = PENDING.with(|p| p.borrow().clone()) else { return };
-    set_update("Скачиваю обновление…".into(), true);
+    set_update("Загрузка обновления…".into(), true);
     std::thread::spawn(move || {
         let r = (|| -> Result<std::path::PathBuf, String> {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -662,7 +662,7 @@ mod tests {
             c.set_version("0.1.0".into());
             c.set_ram(0.63); c.set_ram_text("10,1 из 16 ГБ".into());
             c.set_cache(0.12); c.set_used_gb("10,1 ГБ".into()); c.set_cache_gb("1,9 ГБ".into()); c.set_free_gb("4 ГБ".into());
-            c.set_proc_footer("Показано: 2 процесса · в ОЗУ у них 1,2 ГБ".into());
+            c.set_proc_footer("Программ: 2, 13 процессов, в ОЗУ у них 1,2 ГБ".into());
             let mut ring = rustyram::history::Ring::new(1800);
             for i in 0..1800 { ring.push((60.0 + 15.0 * (i as f32 / 120.0).sin()) as u8); }
             let (line, area) = rustyram::history::graph_path(&ring.values(), 1800, 308.0, 64.0);
@@ -672,7 +672,7 @@ mod tests {
             c.set_cache_text("4,3 ГБ".into()); c.set_swap(0.28); c.set_swap_text("1,1 из 3,9 ГБ".into()); c.set_freed_text("2 345 МБ".into());
             c.set_procs(ModelRc::new(VecModel::from(vec![
                 ProcItem { pid: 1, key: "firefox.exe".into(), name: "firefox".into(), count: 12, child: false, expanded: true, excluded: false, mb: "2,3 ГБ".into(), ws: "1,1 ГБ".into(), swap: "1,2 ГБ".into(), leak: true, badge: "".into(), badge_ok: true, icon: crate::popup::proc_icon(&(std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into()) + r"\explorer.exe")), share: 1.0 },
-                ProcItem { pid: 1, key: "firefox.exe".into(), name: "PID 1".into(), count: 1, child: true, expanded: false, excluded: false, mb: "1,4 ГБ".into(), ws: "700 МБ".into(), swap: "700 МБ".into(), leak: false, badge: "".into(), badge_ok: true, icon: Default::default(), share: 0.6 },
+                ProcItem { pid: 1, key: "firefox.exe".into(), name: "firefox, PID 1".into(), count: 1, child: true, expanded: false, excluded: false, mb: "1,4 ГБ".into(), ws: "700 МБ".into(), swap: "700 МБ".into(), leak: false, badge: "".into(), badge_ok: true, icon: Default::default(), share: 0.6 },
                 ProcItem { pid: 2, key: "telegram.exe".into(), name: "Telegram".into(), count: 1, child: false, expanded: false, excluded: true, mb: "812 МБ".into(), ws: "96 МБ".into(), swap: "716 МБ".into(), leak: false, badge: "−640 МБ".into(), badge_ok: true, icon: Default::default(), share: 0.1 },
             ])));
             c.set_areas(area_model(Areas { all_ws: true, ..Areas::deep() }, true, true));

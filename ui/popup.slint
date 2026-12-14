@@ -17,8 +17,8 @@ export component Popup inherits Window {
     background: Theme.backdrop;
     default-font-family: Theme.font;
     width: 392px;
-    in property <length> fit-height: 600px;
-    height: min(600px, fit-height);
+    in property <length> fit-height: 628px;
+    height: min(628px, fit-height);
 
     in property <int> pct;
     in property <string> used; // «10,1 из 16 ГБ»
@@ -145,7 +145,7 @@ export component Popup inherits Window {
                     text: root.svc == 1 ? "Служба работает" : root.svc == 2 ? "Служба не установлена"
                         : root.svc == 3 ? "Служба устарела" : root.svc == 4 ? "Служба не отвечает"
                         : root.svc == 5 ? "Подождите…" : root.svc == 6 ? "Служба новее программы"
-                        : root.svc == 7 ? "Служба остановлена" : "Проверяю службу…";
+                        : root.svc == 7 ? "Служба остановлена" : "Проверка службы…";
                 }
                 if root.svc == 2 || root.svc == 3 || root.svc == 7: Button {
                     shield: true;
@@ -159,7 +159,7 @@ export component Popup inherits Window {
                 height: 42px;
                 primary: true;
                 icon: Glyphs.clean;
-                text: root.busy ? "Очищаю…" : "Очистить";
+                text: root.busy ? "Очистка…" : "Очистить";
                 busy: root.busy;
                 clicked => { root.clean(); }
             }
