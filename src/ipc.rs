@@ -43,6 +43,17 @@ pub fn decode<T: DeserializeOwned>(b: &[u8]) -> Result<T, String> {
     serde_json::from_slice(b.trim_ascii()).map_err(|e| e.to_string())
 }
 
+/// Настройки службы в одном аргументе командной строки (hex от JSON): кавычки и пробелы не мешают.
+pub fn config_arg(cfg: &ServiceConfig) -> String {
+    encode(cfg).iter().take_while(|b| **b != b'\n').map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn config_from_arg(s: &str) -> Option<ServiceConfig> {
+    if s.is_empty() || !s.len().is_multiple_of(2) || s.len() > 2 * MAX_MSG { return None; }
+    let b: Option<Vec<u8>> = (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect();
+    serde_json::from_slice(&b?).ok()
+}
+
 /// Понимаем текущую версию протокола и предыдущую.
 pub fn proto_ok(p: u32) -> bool { compatible(p, PROTO) }
 fn compatible(p: u32, ours: u32) -> bool { p >= 1 && (p == ours || p + 1 == ours) }
@@ -102,5 +113,15 @@ mod tests {
     fn garbage_is_error() {
         assert!(decode::<Request>(b"{\"t\":\"RmRf\"}\n").is_err());
         assert!(decode::<Request>(b"\xff\xfe").is_err());
+    }
+
+    #[test]
+    fn config_survives_command_line() {
+        let cfg = ServiceConfig { exclude: vec!["obs64.exe".into(), "a b\"c".into()], ..ServiceConfig::default() };
+        let arg = config_arg(&cfg);
+        assert!(arg.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(config_from_arg(&arg), Some(cfg));
+        assert_eq!(config_from_arg("zz"), None);
+        assert_eq!(config_from_arg("abc"), None);
     }
 }

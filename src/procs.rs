@@ -45,9 +45,74 @@ pub fn top(v: &[Proc], n: usize) -> Vec<Proc> {
     v
 }
 
+/// Программа целиком: все процессы одного exe (у браузера их десятки).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Group { pub key: String, pub name: String, pub path: String, pub procs: Vec<Proc>, pub private: u64, pub ws: u64 }
+
+impl Group {
+    pub fn swapped(&self) -> u64 { self.private.saturating_sub(self.ws) }
+    pub fn pids(&self) -> Vec<u32> { self.procs.iter().map(|p| p.pid).collect() }
+}
+
+/// Сложить процессы по имени exe (без учёта регистра); внутри — от больших к меньшим.
+pub fn groups(v: &[Proc]) -> Vec<Group> {
+    let mut map: std::collections::BTreeMap<String, Group> = Default::default();
+    for p in v {
+        let key = p.name.to_lowercase();
+        let g = map.entry(key.clone()).or_insert_with(|| Group { key, name: p.name.clone(), path: p.path.clone(), procs: vec![], private: 0, ws: 0 });
+        g.private += p.private;
+        g.ws += p.ws;
+        g.procs.push(p.clone());
+    }
+    let mut out: Vec<Group> = map.into_values().collect();
+    for g in &mut out { g.procs.sort_by_key(|p| std::cmp::Reverse(p.private)); }
+    out
+}
+
+/// Известные браузеры — для фильтра «Браузеры».
+pub fn is_browser(key: &str) -> bool {
+    const B: &[&str] = &["chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "opera_gx.exe", "brave.exe", "vivaldi.exe",
+        "browser.exe", "arc.exe", "librewolf.exe", "waterfox.exe", "floorp.exe", "thorium.exe", "chromium.exe", "iexplore.exe", "zen.exe"];
+    B.contains(&key)
+}
+
+/// Чьи окна на экране: (pid со свёрнутыми окнами, pid с открытыми). Только видимые окна верхнего уровня.
+pub fn window_pids() -> (std::collections::HashSet<u32>, std::collections::HashSet<u32>) {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindow, GetWindowThreadProcessId, GW_OWNER, IsIconic, IsWindowVisible};
+    type Sets = (std::collections::HashSet<u32>, std::collections::HashSet<u32>);
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> i32 {
+        // SAFETY: l — указатель на Sets из window_pids, живой до конца EnumWindows
+        unsafe {
+            if IsWindowVisible(h) == 0 || !GetWindow(h, GW_OWNER).is_null() { return 1; }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, &mut pid);
+            let sets = &mut *(l as *mut Sets);
+            if IsIconic(h) != 0 { sets.0.insert(pid); } else { sets.1.insert(pid); }
+        }
+        1
+    }
+    let mut sets: Sets = Default::default();
+    // SAFETY: колбэк выше, указатель живёт до возврата
+    unsafe { EnumWindows(Some(each), &mut sets as *mut Sets as LPARAM) };
+    sets
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn groups_by_exe() {
+        let mut a = p(1, 10); a.name = "Chrome.exe".into();
+        let mut b = p(2, 30); b.name = "chrome.exe".into();
+        let c = p(3, 5);
+        let g = groups(&[a, b, c]);
+        assert_eq!(g.len(), 2);
+        let ch = g.iter().find(|g| g.key == "chrome.exe").unwrap();
+        assert_eq!((ch.private, ch.pids()), (40, vec![2, 1]), "сумма, внутри — от больших");
+        assert!(is_browser("chrome.exe") && !is_browser("code.exe"));
+    }
 
     fn p(pid: u32, private: u64) -> Proc { Proc { pid, name: format!("p{pid}.exe"), private, ws: 0, path: String::new() } }
 

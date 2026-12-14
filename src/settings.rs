@@ -62,10 +62,22 @@ pub struct Auto {
     pub cooldown_min: u32,
     /// по таймеру; 0 — выключено
     pub every_min: u32,
+    /// ноутбук от батареи — не чистить
+    pub pause_on_battery: bool,
 }
 
 impl Default for Auto {
-    fn default() -> Self { Auto { enabled: true, threshold_on: true, threshold_pct: 90, cooldown_min: 5, every_min: 30 } }
+    fn default() -> Self { Auto { enabled: true, threshold_on: true, threshold_pct: 90, cooldown_min: 5, every_min: 30, pause_on_battery: true } }
+}
+
+/// Белый список: имена exe без учёта регистра, которые автоочистка и общая очистка не выгружают из ОЗУ.
+/// Приходит и в службу — поэтому с пределами: не больше 200 имён по 260 символов.
+pub fn normalize_exclude(v: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = v.iter().map(|n| n.trim().to_lowercase()).filter(|n| !n.is_empty() && n.len() <= 260 && !n.contains(['\\', '/'])).collect();
+    out.sort();
+    out.dedup();
+    out.truncate(200);
+    out
 }
 
 /// UI-only preferences. No service/cleanup permissions are stored here.
@@ -115,6 +127,10 @@ pub struct Settings {
     /// версия набора областей; нет в файле — 0 (до 0.1.7)
     #[serde(default)]
     pub areas_ver: u32,
+    /// белый список (см. `normalize_exclude`)
+    pub exclude: Vec<String>,
+    /// сколько обычно освобождает каждый режим (безопасная, глубокая, своя), МБ — для «Очистить (~1,8 ГБ)»
+    pub est_mb: [u64; 3],
 }
 
 impl Default for Settings {
@@ -123,12 +139,12 @@ impl Default for Settings {
             appearance: Appearance::default(),
             areas: Areas::quick(), auto: Auto::default(), warn_pct: 80, danger_pct: 90, hotkey: "Ctrl+F1".into(),
             notify: true, autostart: true, pause_in_fullscreen: true, freed_total_mb: 0, svc_update_declined: String::new(), admin_start: false,
-            areas_ver: AREAS_VER,
+            areas_ver: AREAS_VER, exclude: vec![], est_mb: [0; 3],
         }
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct ServiceConfig {
     pub areas: Areas,
@@ -136,11 +152,12 @@ pub struct ServiceConfig {
     /// как у `Settings::areas_ver`
     #[serde(default)]
     pub areas_ver: u32,
+    pub exclude: Vec<String>,
 }
 
 /// Служба чистит весь компьютер, в том числе чужие сеансы, — по умолчанию только безопасное.
 impl Default for ServiceConfig {
-    fn default() -> Self { ServiceConfig { areas: Areas::quick(), auto: Auto::default(), areas_ver: AREAS_VER } }
+    fn default() -> Self { ServiceConfig { areas: Areas::quick(), auto: Auto::default(), areas_ver: AREAS_VER, exclude: vec![] } }
 }
 
 fn load<T: DeserializeOwned + Default>(p: &Path) -> T {
@@ -170,9 +187,22 @@ impl Settings {
         self.appearance = self.appearance.clamped();
         self.auto = self.auto.clamped();
         if self.areas_ver < AREAS_VER { self.areas = self.areas.migrated(); self.areas_ver = AREAS_VER; }
+        self.exclude = normalize_exclude(&self.exclude);
         self.warn_pct = self.warn_pct.clamp(10, 99);
         self.danger_pct = self.danger_pct.clamp(self.warn_pct, 99);
         self
+    }
+
+    /// Один набор правил на всё: служба чистит по тем же области, порогу, таймеру и белому списку.
+    pub fn service_config(&self) -> ServiceConfig {
+        ServiceConfig { areas: self.areas, auto: self.auto, areas_ver: AREAS_VER, exclude: self.exclude.clone() }
+    }
+
+    /// Запомнить, сколько освободил режим: среднее с прошлым разом, чтобы один выброс не врал.
+    pub fn note_freed(&mut self, mb: u64) {
+        let i = match self.areas.preset() { Preset::Quick => 0, Preset::Deep => 1, Preset::Custom => 2 };
+        let e = &mut self.est_mb[i];
+        *e = if *e == 0 { mb } else { (*e + mb) / 2 };
     }
 }
 
@@ -183,6 +213,7 @@ impl ServiceConfig {
     pub fn load_from(p: &Path) -> ServiceConfig { 
         let mut c = load::<ServiceConfig>(p);
         c.auto = c.auto.clamped();
+        c.exclude = normalize_exclude(&c.exclude);
         if c.areas_ver < AREAS_VER { c.areas = c.areas.migrated(); c.areas_ver = AREAS_VER; }
         c
     }
@@ -211,14 +242,14 @@ mod tests {
     #[test]
     fn defaults_match_spec() {
         let s = Settings::default();
-        assert_eq!(s.auto, Auto { enabled: true, threshold_on: true, threshold_pct: 90, cooldown_min: 5, every_min: 30 });
+        assert_eq!(s.auto, Auto { enabled: true, threshold_on: true, threshold_pct: 90, cooldown_min: 5, every_min: 30, pause_on_battery: true });
         assert_eq!(s.areas, Areas::quick());
         assert_eq!((s.warn_pct, s.danger_pct), (80, 90));
         assert_eq!(s.hotkey, "Ctrl+F1");
         assert!(s.notify && s.pause_in_fullscreen && s.autostart);
         assert_eq!(s.svc_update_declined, "");
         assert!(!s.admin_start, "без UAC — только если включили сами");
-        assert_eq!(ServiceConfig::default(), ServiceConfig { areas: Areas::quick(), auto: s.auto, areas_ver: AREAS_VER }, "служба по умолчанию — быстрая");
+        assert_eq!(ServiceConfig::default(), ServiceConfig { areas: Areas::quick(), auto: s.auto, areas_ver: AREAS_VER, exclude: vec![] }, "служба по умолчанию — быстрая");
     }
 
     #[test]
@@ -270,6 +301,27 @@ mod tests {
         let c = ServiceConfig { areas: old, ..Default::default() };
         c.save_to(&p).unwrap();
         assert_eq!(ServiceConfig::load_from(&p).areas, old);
+    }
+
+    #[test]
+    fn exclude_normalized_and_bounded() {
+        let v: Vec<String> = [" Chrome.EXE", "chrome.exe", "", "a\\b.exe", "obs64.exe"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(normalize_exclude(&v), ["chrome.exe", "obs64.exe"]);
+        let many: Vec<String> = (0..500).map(|i| format!("p{i}.exe")).collect();
+        assert_eq!(normalize_exclude(&many).len(), 200);
+        let s = Settings { exclude: vec!["Game.exe".into()], ..Settings::default() };
+        assert_eq!(s.service_config().exclude, ["Game.exe"], "в службу — как есть, нормализует она при чтении");
+    }
+
+    #[test]
+    fn estimate_averages_per_preset() {
+        let mut s = Settings::default();
+        s.note_freed(1000);
+        s.note_freed(500);
+        assert_eq!(s.est_mb, [750, 0, 0]);
+        s.areas = Areas::deep();
+        s.note_freed(2000);
+        assert_eq!(s.est_mb, [750, 2000, 0]);
     }
 
     #[test]

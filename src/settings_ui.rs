@@ -1,4 +1,5 @@
-//! Окно настроек: Обзор, Процессы, Очистка, Автоочистка, Служба, О программе. Всё применяется сразу.
+//! Окно настроек: «Обзор и Очистка», «Процессы», «Автоматизация», «Настройки» (Общие, Вид, О программе).
+//! Всё применяется сразу. Правила автоочистки одни на программу и службу.
 //! Окно живёт, только пока открыто: закрыли — уничтожаем и отдаём память системе, как поп-ап.
 use crate::app::{self, Shared};
 use crate::{AreaRow, Cfg, Pick, ProcItem, SettingsWindow, Theme};
@@ -9,10 +10,10 @@ use rustyram::{mem, procs, trayicon, update, winsys};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::RefCell;
 
-/// Разделы по порядку меню; номер — страница в settings.slint.
-#[allow(dead_code)] // пока программа открывает только «Обзор»; остальные — для ссылок из поп-апа и уведомлений
+/// Разделы по порядку меню; номер — страница в settings.slint. «О программе» — вкладка «Настроек».
+#[allow(dead_code)] // пока программа открывает «Обзор» и «О программе»; остальные — для ссылок
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Section { Overview, Processes, Cleaning, Auto, Service, About }
+pub enum Section { Overview, Processes, Auto, Settings, About }
 
 /// Области очистки по уровням: ключ, название, что это и чем грозит, уровень
 /// (0 — безопасно, 1 — заметно, 2 — будут тормоза: только вручную, автоочистка их не трогает).
@@ -113,29 +114,50 @@ thread_local! {
     static WIN: RefCell<Option<SettingsWindow>> = const { RefCell::new(None) };
     /// Служба: (состояние, служба считает нас админом) — как в поп-апе.
     static SVC: std::cell::Cell<(i32, bool)> = const { std::cell::Cell::new((0, false)) };
-    /// настройки службы, как их прислала служба и поменял администратор (области не меняем — только автоочистку)
-    static SVC_CFG: std::cell::Cell<ServiceConfig> = std::cell::Cell::new(ServiceConfig::default());
+    /// правила, по которым сейчас чистит служба (как она их прислала); None — не знаем
+    static SVC_CFG: RefCell<Option<ServiceConfig>> = const { RefCell::new(None) };
     /// найденное обновление: с exe и SHA-256 из GitHub — иначе не предлагаем
     static PENDING: RefCell<Option<update::Release>> = const { RefCell::new(None) };
     static UPDATE_STATUS: RefCell<String> = const { RefCell::new(String::new()) };
     /// «Процессы»: столбец сортировки (0 — имя, 1 — всего, 2 — в ОЗУ, 3 — в подкачке), по возрастанию; строка поиска
     static SORT: std::cell::Cell<(i32, bool)> = const { std::cell::Cell::new((1, false)) };
     static FILTER: RefCell<String> = const { RefCell::new(String::new()) };
+    /// чип над списком: 0 — все, 1 — тяжёлые, 2 — браузеры, 3 — свёрнутые
+    static CHIP: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+    /// раскрытые программы (ключ — имя exe строчными)
+    static OPEN: RefCell<std::collections::HashSet<String>> = RefCell::new(Default::default());
 }
 
-/// Список «Процессов»: найти по имени, отсортировать, оставить первые 40.
-pub fn proc_list(mut v: Vec<procs::Proc>, filter: &str, key: i32, asc: bool) -> Vec<procs::Proc> {
+/// «Тяжёлая» программа — от 500 МБ своей памяти.
+const HEAVY: u64 = 500 * 1024 * 1024;
+
+/// Список «Процессов» по программам: чип, поиск по имени, сортировка, первые 40.
+/// `windows` — (pid со свёрнутыми окнами, pid с открытыми): свёрнутая — есть свёрнутое окно и нет открытых.
+pub fn proc_list(v: &[procs::Proc], filter: &str, chip: i32, key: i32, asc: bool,
+    windows: &(std::collections::HashSet<u32>, std::collections::HashSet<u32>)) -> Vec<procs::Group> {
     let f = filter.trim().to_lowercase();
-    v.retain(|p| f.is_empty() || p.name.to_lowercase().contains(&f));
+    let mut g = procs::groups(v);
+    g.retain(|g| (f.is_empty() || g.key.contains(&f)) && match chip {
+        1 => g.private >= HEAVY,
+        2 => procs::is_browser(&g.key),
+        3 => g.procs.iter().any(|p| windows.0.contains(&p.pid)) && !g.procs.iter().any(|p| windows.1.contains(&p.pid)),
+        _ => true,
+    });
     match key {
-        0 => v.sort_by_key(|p| p.name.to_lowercase()),
-        2 => v.sort_by_key(|p| p.ws),
-        3 => v.sort_by_key(|p| p.swapped()),
-        _ => v.sort_by_key(|p| p.private),
+        0 => g.sort_by_key(|g| g.key.clone()),
+        2 => g.sort_by_key(|g| g.ws),
+        3 => g.sort_by_key(|g| g.swapped()),
+        _ => g.sort_by_key(|g| g.private),
     }
-    if !asc { v.reverse(); }
-    v.truncate(40);
-    v
+    if !asc { g.reverse(); }
+    g.truncate(40);
+    g
+}
+
+/// Служба чистит по тем же правилам, что у программы? Белый список сравниваем нормализованным.
+pub fn same_rules(svc: &ServiceConfig, ours: &ServiceConfig) -> bool {
+    use rustyram::settings::normalize_exclude;
+    svc.areas == ours.areas && svc.auto == ours.auto && normalize_exclude(&svc.exclude) == normalize_exclude(&ours.exclude)
 }
 
 /// «1 процесс», «3 процесса», «7 процессов».
@@ -174,7 +196,10 @@ pub fn open(app: &Shared, section: Section) {
     w.global::<Theme>().set_dark(dark);
     w.global::<Theme>().set_win10(winsys::is_win10());
     w.global::<Theme>().set_shield(crate::popup::shield());
-    w.set_page(section as i32);
+    match section {
+        Section::About => { w.set_page(Section::Settings as i32); w.global::<Cfg>().set_settings_tab(2); }
+        s => w.set_page(s as i32),
+    }
     fill(app, &w);
     check_service();
     let _ = w.show();
@@ -213,14 +238,40 @@ fn wire(app: &Shared, w: &SettingsWindow) {
         refresh(a);
     }));
     cfg.on_trim(|pid| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { app::trim(a, pid as u32) }));
+    cfg.on_trim_group(|key| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { app::trim_group(a, &key) }));
+    cfg.on_set_chip(|i| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { CHIP.with(|c| c.set(i)); refresh(a); }));
+    cfg.on_toggle_group(|key| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() {
+        OPEN.with(|o| { let mut o = o.borrow_mut(); if !o.remove(key.as_str()) { o.insert(key.to_string()); } });
+        refresh(a);
+    }));
+    cfg.on_toggle_exclude(|key| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() {
+        {
+            let mut s = a.borrow_mut();
+            let ex = &mut s.settings.exclude;
+            match ex.iter().position(|k| *k == key.as_str()) { Some(i) => { ex.remove(i); } None => ex.push(key.to_string()) }
+            s.settings.exclude = rustyram::settings::normalize_exclude(&s.settings.exclude);
+        }
+        rules_changed(a);
+    }));
+    cfg.on_set_threshold(|v| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() {
+        { let mut s = a.borrow_mut(); let auto = s.settings.auto; s.settings.auto = picked(auto, 0, v.max(0) as u32); s.apply_auto(); }
+        rules_changed(a);
+    }));
+    cfg.on_set_mode(|service| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() {
+        let svc = SVC.with(|c| c.get().0);
+        if !service { elevated("--uninstall-service".into()) }
+        else if svc == 7 { elevated("--restart-service".into()) }
+        else if matches!(svc, 2..=4) { elevated(app::install_service_arg(a)) }
+    }));
+    cfg.on_apply_service(|| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { push_rules(a) }));
     cfg.on_clean_now(with_app(app::start_clean));
     cfg.on_set_preset(|i| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() {
         a.borrow_mut().settings.areas = if i == 0 { Areas::quick() } else { Areas::deep() };
-        save_and_fill(a);
+        rules_changed(a);
     }));
     cfg.on_toggle_area(|i| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() {
         { let mut s = a.borrow_mut(); let v = slot(&mut s.settings.areas, AREAS[i as usize].0); *v = !*v; }
-        save_and_fill(a);
+        rules_changed(a);
     }));
     cfg.on_changed(with_app(read_back));
     w.global::<Theme>().on_appearance_changed(|| app::APP.with(|a| if let Some(app) = a.borrow().as_ref() && let Some(w) = win() {
@@ -239,7 +290,7 @@ fn wire(app: &Shared, w: &SettingsWindow) {
             s.settings.auto = picked(auto, which as usize, pick_value(auto, which as usize, i));
             s.apply_auto();
         }
-        save_and_fill(a);
+        rules_changed(a);
     }));
     cfg.on_hotkey_key(|text, ctrl, alt, shift, meta| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() {
         match rustyram::hotkey::from_key(&text, ctrl, alt, shift, meta) {
@@ -250,17 +301,9 @@ fn wire(app: &Shared, w: &SettingsWindow) {
         }
     }));
     cfg.on_hotkey_clear(|| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { set_hotkey(a, String::new()) }));
-    cfg.on_svc_pick(|which, i| {
-        let Some(w) = win() else { return };
-        let mut sc = SVC_CFG.with(std::cell::Cell::get);
-        sc.auto = picked(sc.auto, which as usize, pick_value(sc.auto, which as usize, i));
-        SVC_CFG.with(|c| c.set(sc));
-        w.global::<Cfg>().set_svc_picks(picks(sc.auto));
-        send_service_config();
-    });
-    cfg.on_install(|| elevated("--install-service"));
-    cfg.on_uninstall(|| elevated("--uninstall-service"));
-    cfg.on_start_service(|| elevated("--restart-service"));
+    cfg.on_install(|| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { elevated(app::install_service_arg(a)) }));
+    cfg.on_uninstall(|| elevated("--uninstall-service".into()));
+    cfg.on_start_service(|| elevated("--restart-service".into()));
     cfg.on_open_log(|| {
         let p = rustyram::service::install::log_path();
         let _ = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn();
@@ -284,6 +327,35 @@ fn set_hotkey(app: &Shared, k: String) {
 
 fn picks(a: Auto) -> ModelRc<Pick> { ModelRc::new(VecModel::from((0..3).map(|i| pick_model(a, i)).collect::<Vec<_>>())) }
 
+/// Поменялись правила очистки: сохранить и, если служба работает, дать их и ей.
+pub(crate) fn rules_changed(app: &Shared) {
+    save_and_fill(app);
+    // с правами — молча сразу; без прав — кнопка «Применить к службе» (одно окно UAC на все правки)
+    if SVC.with(|c| c.get().0) == 1 && winsys::is_elevated() { push_rules(app); }
+}
+
+/// Отдать службе правила программы: с правами — по каналу, без — через UAC (`--svc-config`).
+fn push_rules(app: &Shared) {
+    let cfg = app.borrow().settings.service_config();
+    if winsys::is_elevated() {
+        std::thread::spawn(move || {
+            let r = Conn::open(TIMEOUT).map_err(|e| format!("{e:?}")).and_then(|mut c| c.call(Request::SetConfig { cfg }).map_err(|e| format!("{e:?}")));
+            let note = match r {
+                Ok(Response::Ok) => String::new(),
+                Ok(Response::Denied { why }) => why,
+                Ok(r) => format!("Служба ответила: {r:?}"),
+                Err(e) => format!("Служба не ответила: {e}"),
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = win() { w.global::<Cfg>().set_svc_note(note.into()); }
+                check_service();
+            });
+        });
+    } else {
+        elevated(format!("--svc-config {}", rustyram::ipc::config_arg(&cfg)));
+    }
+}
+
 pub(crate) fn save_and_fill(app: &Shared) {
     let _ = app.borrow().settings.save();
     if let Some(w) = win() { fill(app, &w); w.set_mica(chrome(w.window(),w.global::<Theme>().get_dark())); }
@@ -304,6 +376,14 @@ fn fill(app: &Shared, w: &SettingsWindow) {
     cfg.set_admin_member(winsys::in_admin_group());
     cfg.set_admin_start(s.admin_start);
     cfg.set_preset(preset_index(&s.areas));
+    let est = s.est_mb[preset_index(&s.areas) as usize];
+    cfg.set_estimate(if est > 0 { format!("~{}", crate::popup::fmt_size(est * 1024 * 1024)) } else { String::new() }.into());
+    cfg.set_battery(s.auto.pause_on_battery);
+    cfg.set_threshold(if s.auto.enabled && s.auto.threshold_on { s.auto.threshold_pct as i32 } else { 0 });
+    cfg.set_last_threshold(s.auto.threshold_pct as i32);
+    let svc_cfg = SVC_CFG.with(|c| c.borrow().clone());
+    cfg.set_svc_dirty(svc == 1 && svc_cfg.is_some_and(|c| !same_rules(&c, &s.service_config())));
+    tray_previews(w, s.appearance);
     // с правами администратора чистим системное и без службы
     cfg.set_areas(area_model(s.areas, svc == 1 || elevated, admin || elevated));
     cfg.set_picks(picks(s.auto));
@@ -348,29 +428,58 @@ pub fn refresh(app: &Shared) {
     cfg.set_area(area.into());
     if w.get_page() == Section::Processes as i32 {
         let (key, asc) = SORT.with(std::cell::Cell::get);
-        let list = FILTER.with(|f| proc_list(procs::own(), &f.borrow(), key, asc));
-        let top = list.iter().map(|p| p.ws).max().unwrap_or(0).max(1);
-        let in_ram: u64 = list.iter().map(|p| p.ws).sum();
+        let chip = CHIP.with(std::cell::Cell::get);
+        let windows = if chip == 3 { procs::window_pids() } else { Default::default() };
+        let list = FILTER.with(|f| proc_list(&procs::own(), &f.borrow(), chip, key, asc, &windows));
+        let top = list.iter().map(|g| g.ws).max().unwrap_or(0).max(1);
+        let in_ram: u64 = list.iter().map(|g| g.ws).sum();
+        let n: usize = list.iter().map(|g| g.procs.len()).sum();
         cfg.set_proc_sort(key);
         cfg.set_proc_asc(asc);
-        cfg.set_proc_footer(format!("Показано: {} · в ОЗУ у них {}", processes(list.len()), crate::popup::fmt_size(in_ram)).into());
-        let items: Vec<ProcItem> = list.into_iter().map(|p| {
-            let (badge, badge_ok) = a.badge(p.pid);
-            ProcItem {
-                pid: p.pid as i32,
-                leak: a.leaks.contains(&p.pid),
-                name: p.name.strip_suffix(".exe").unwrap_or(&p.name).into(),
-                mb: crate::popup::fmt_size(p.private).into(),
-                ws: crate::popup::fmt_size(p.ws).into(),
-                swap: crate::popup::fmt_size(p.swapped()).into(),
-                badge: badge.into(),
-                badge_ok,
-                icon: crate::popup::proc_icon(&p.path),
-                share: p.ws as f32 / top as f32,
+        cfg.set_chip(chip);
+        cfg.set_proc_footer(format!("Показано: {} программ, {} · в ОЗУ у них {}", list.len(), processes(n), crate::popup::fmt_size(in_ram)).into());
+        let open = OPEN.with(|o| o.borrow().clone());
+        let name = |n: &str| n.strip_suffix(".exe").or(n.strip_suffix(".EXE")).unwrap_or(n).to_string();
+        let mut items: Vec<ProcItem> = vec![];
+        for g in list {
+            let first = g.procs[0].pid;
+            let (badge, badge_ok) = a.badge(first);
+            let expanded = g.procs.len() > 1 && open.contains(&g.key);
+            items.push(ProcItem {
+                pid: first as i32, key: g.key.as_str().into(), name: name(&g.name).into(), count: g.procs.len() as i32, child: false, expanded,
+                excluded: a.settings.exclude.contains(&g.key),
+                leak: g.procs.iter().any(|p| a.leaks.contains(&p.pid)),
+                mb: crate::popup::fmt_size(g.private).into(), ws: crate::popup::fmt_size(g.ws).into(), swap: crate::popup::fmt_size(g.swapped()).into(),
+                badge: badge.into(), badge_ok, icon: crate::popup::proc_icon(&g.path), share: g.ws as f32 / top as f32,
+            });
+            if expanded {
+                for p in &g.procs {
+                    let (badge, badge_ok) = a.badge(p.pid);
+                    items.push(ProcItem {
+                        pid: p.pid as i32, key: g.key.as_str().into(), name: format!("PID {}", p.pid).into(), count: 1, child: true, expanded: false,
+                        excluded: false, leak: a.leaks.contains(&p.pid),
+                        mb: crate::popup::fmt_size(p.private).into(), ws: crate::popup::fmt_size(p.ws).into(), swap: crate::popup::fmt_size(p.swapped()).into(),
+                        badge: badge.into(), badge_ok, icon: Default::default(), share: p.ws as f32 / top as f32,
+                    });
+                }
             }
-        }).collect();
+        }
         cfg.set_procs(ModelRc::new(VecModel::from(items)));
     }
+}
+
+/// Значок трея, как он будет выглядеть на тёмной и светлой панели задач (настоящие пиксели, 32 × 32).
+fn tray_previews(w: &SettingsWindow, ap: rustyram::settings::Appearance) {
+    let ap = ap.clamped();
+    let look = trayicon::Look { logo: ap.tray == 0, frame: ap.tray_frame, spark: false };
+    let img = |light: bool| {
+        let px = trayicon::pixels(62, trayicon::Level::Normal, 32, light, look);
+        let rgba: Vec<u8> = px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, (p >> 24) as u8]).collect();
+        slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(&rgba, 32, 32))
+    };
+    let t = w.global::<Theme>();
+    t.set_tray_on_dark(img(false));
+    t.set_tray_on_light(img(true));
 }
 
 /// Только «Очищаю…» на кнопке «Обзора» — сразу по нажатию, остальное догонит тик.
@@ -391,13 +500,15 @@ fn read_back(app: &Shared) {
         let mut a = app.borrow_mut();
         let s = &mut a.settings;
         s.pause_in_fullscreen = cfg.get_fullscreen();
+        s.auto.pause_on_battery = cfg.get_battery();
         s.notify = cfg.get_notify();
         if s.autostart != cfg.get_autostart() {
             s.autostart = cfg.get_autostart();
             let _ = winsys::set_autostart(s.autostart);
         }
+        a.apply_auto();
     }
-    save_and_fill(app);
+    rules_changed(app);
 }
 
 /// Служба: состояние и (если работает) её настройки — в фоне.
@@ -411,38 +522,18 @@ fn check_service() {
             SVC.with(|c| c.set((svc, admin)));
             let Some(w) = win() else { return };
             let c = w.global::<Cfg>();
-            c.set_svc_cfg_loaded(cfg.is_some());
-            if let Some(cfg) = cfg {
-                SVC_CFG.with(|c| c.set(cfg));
-                c.set_svc_picks(picks(cfg.auto));
-            }
+            SVC_CFG.with(|c| *c.borrow_mut() = cfg);
+            let _ = c;
             app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { fill(a, &w) });
         });
     });
 }
 
-/// Администратор поменял настройки службы — отправить ей (в фоне), ответ — строкой.
-fn send_service_config() {
-    let cfg = SVC_CFG.with(std::cell::Cell::get);
-    std::thread::spawn(move || {
-        let r = Conn::open(TIMEOUT).map_err(|e| format!("{e:?}")).and_then(|mut c| c.call(Request::SetConfig { cfg }).map_err(|e| format!("{e:?}")));
-        let note = match r {
-            Ok(Response::Ok) => String::new(),
-            Ok(Response::Denied { why }) => why,
-            Ok(r) => format!("Служба ответила: {r:?}"),
-            Err(e) => format!("Служба не ответила: {e}"),
-        };
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(w) = win() { w.global::<Cfg>().set_svc_note(note.into()); }
-        });
-    });
-}
-
-/// Установить/удалить службу: себя же с ключом через UAC, потом — спросить службу заново.
-fn elevated(arg: &'static str) {
+/// Установить/удалить службу или отдать ей правила: себя же с ключом через UAC, потом — спросить службу заново.
+fn elevated(arg: String) {
     if let Some(w) = win() { w.global::<Cfg>().set_svc(5); w.global::<Cfg>().set_svc_note("".into()); }
     std::thread::spawn(move || {
-        let r = std::env::current_exe().ok().and_then(|exe| winsys::run_elevated(&exe, arg));
+        let r = std::env::current_exe().ok().and_then(|exe| winsys::run_elevated(&exe, &arg));
         let _ = slint::invoke_from_event_loop(move || {
             let note = match r {
                 Some(0) => "",
@@ -570,8 +661,9 @@ mod tests {
             c.set_commit(0.45); c.set_commit_text("14,2 из 31,5 ГБ".into());
             c.set_cache_text("4,3 ГБ".into()); c.set_swap(0.28); c.set_swap_text("1,1 из 3,9 ГБ".into()); c.set_freed_text("2 345 МБ".into());
             c.set_procs(ModelRc::new(VecModel::from(vec![
-                ProcItem { pid: 1, name: "firefox".into(), mb: "2,3 ГБ".into(), ws: "1,1 ГБ".into(), swap: "1,2 ГБ".into(), leak: true, badge: "".into(), badge_ok: true, icon: crate::popup::proc_icon(&(std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into()) + r"\explorer.exe")), share: 1.0 },
-                ProcItem { pid: 2, name: "Telegram".into(), mb: "812 МБ".into(), ws: "96 МБ".into(), swap: "716 МБ".into(), leak: false, badge: "−640 МБ".into(), badge_ok: true, icon: Default::default(), share: 0.1 },
+                ProcItem { pid: 1, key: "firefox.exe".into(), name: "firefox".into(), count: 12, child: false, expanded: true, excluded: false, mb: "2,3 ГБ".into(), ws: "1,1 ГБ".into(), swap: "1,2 ГБ".into(), leak: true, badge: "".into(), badge_ok: true, icon: crate::popup::proc_icon(&(std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into()) + r"\explorer.exe")), share: 1.0 },
+                ProcItem { pid: 1, key: "firefox.exe".into(), name: "PID 1".into(), count: 1, child: true, expanded: false, excluded: false, mb: "1,4 ГБ".into(), ws: "700 МБ".into(), swap: "700 МБ".into(), leak: false, badge: "".into(), badge_ok: true, icon: Default::default(), share: 0.6 },
+                ProcItem { pid: 2, key: "telegram.exe".into(), name: "Telegram".into(), count: 1, child: false, expanded: false, excluded: true, mb: "812 МБ".into(), ws: "96 МБ".into(), swap: "716 МБ".into(), leak: false, badge: "−640 МБ".into(), badge_ok: true, icon: Default::default(), share: 0.1 },
             ])));
             c.set_areas(area_model(Areas { all_ws: true, ..Areas::deep() }, true, true));
             c.set_picks(picks(Auto::default()));
@@ -579,10 +671,16 @@ mod tests {
             c.set_last_freed("2,4 ГБ".into()); c.set_last_ago("только что".into());
             w.global::<Theme>().set_shield(crate::popup::shield());
             c.set_admin_member(true);
-            c.set_svc(7); c.set_svc_log(r"C:\ProgramData\RustyRAM\service.log".into());
+            c.set_svc(1); c.set_svc_dirty(true); c.set_svc_log(r"C:\ProgramData\RustyRAM\service.log".into());
+            c.set_estimate("~1,8 ГБ".into()); c.set_freed_text("2 345 МБ".into()); c.set_threshold(85); c.set_battery(true);
+            tray_previews(&w, rustyram::settings::Appearance::default());
             w.show().unwrap();
-            for page in 0..7 {
+            // страницы 0–3; «Обзор» ещё раз с раскрытыми областями, «Настройки» — по вкладкам
+            for (shot, page, tab, open) in [(0, 0, 0, false), (1, 1, 0, false), (2, 2, 0, false), (3, 3, 0, false), (4, 3, 1, false), (5, 3, 2, false), (6, 0, 0, true)] {
                 w.set_page(page);
+                c.set_settings_tab(tab);
+                c.set_areas_open(open);
+                let page = shot;
                 let px = crate::test_ui::render(1040, 740);
                 let bg = px[10];
                 assert!(px.iter().filter(|p| **p != bg).count() > 5000, "страница {page} почти пустая");
@@ -593,17 +691,31 @@ mod tests {
 
     #[test]
     fn process_list_sorts_and_filters() {
+        const MB: u64 = 1024 * 1024;
         let p = |pid, name: &str, private, ws| procs::Proc { pid, name: name.into(), private, ws, path: String::new() };
-        let v = vec![p(1, "Code.exe", 30, 10), p(2, "chrome.exe", 50, 40), p(3, "Telegram.exe", 20, 5)];
-        let ids = |v: Vec<procs::Proc>| v.iter().map(|p| p.pid).collect::<Vec<_>>();
-        assert_eq!(ids(proc_list(v.clone(), "", 1, false)), [2, 1, 3], "всего, от больших");
-        assert_eq!(ids(proc_list(v.clone(), "", 0, true)), [2, 1, 3], "имя без учёта регистра");
-        assert_eq!(ids(proc_list(v.clone(), "", 3, false)), [1, 3, 2], "в подкачке");
-        assert_eq!(ids(proc_list(v.clone(), " TELE", 1, false)), [3], "поиск без учёта регистра");
+        let v = vec![p(1, "Code.exe", 30 * MB, 10 * MB), p(2, "chrome.exe", 400 * MB, 40 * MB), p(4, "chrome.exe", 300 * MB, 1), p(3, "Telegram.exe", 20 * MB, 5 * MB)];
+        let none = Default::default();
+        let keys = |g: Vec<procs::Group>| g.iter().map(|g| g.key.clone()).collect::<Vec<_>>();
+        assert_eq!(keys(proc_list(&v, "", 0, 1, false, &none)), ["chrome.exe", "code.exe", "telegram.exe"], "по программам, всего — от больших");
+        assert_eq!(proc_list(&v, "", 0, 1, false, &none)[0].procs.len(), 2, "два процесса хрома — одна строка");
+        assert_eq!(keys(proc_list(&v, "", 0, 0, true, &none)), ["chrome.exe", "code.exe", "telegram.exe"], "имя без учёта регистра");
+        assert_eq!(keys(proc_list(&v, " TELE", 0, 1, false, &none)), ["telegram.exe"], "поиск без учёта регистра");
+        assert_eq!(keys(proc_list(&v, "", 1, 1, false, &none)), ["chrome.exe"], "тяжёлые — от 500 МБ на программу");
+        assert_eq!(keys(proc_list(&v, "", 2, 1, false, &none)), ["chrome.exe"], "браузеры");
+        let w = ([3u32].into_iter().collect(), [2u32].into_iter().collect());
+        assert_eq!(keys(proc_list(&v, "", 3, 1, false, &w)), ["telegram.exe"], "свёрнутые: окно свёрнуто, открытых нет");
         assert_eq!(processes(1), "1 процесс");
         assert_eq!(processes(3), "3 процесса");
         assert_eq!(processes(11), "11 процессов");
         assert_eq!(processes(22), "22 процесса");
+    }
+
+    #[test]
+    fn service_rules_compared_loosely() {
+        let ours = ServiceConfig { exclude: vec!["Game.exe".into()], ..ServiceConfig::default() };
+        let svc = ServiceConfig { exclude: vec!["game.exe".into()], ..ServiceConfig::default() };
+        assert!(same_rules(&svc, &ours), "регистр в белом списке не важен");
+        assert!(!same_rules(&ServiceConfig { areas: Areas::deep(), ..svc }, &ours));
     }
 
     #[test]

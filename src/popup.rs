@@ -299,11 +299,11 @@ pub fn shield() -> slint::Image {
 
 /// Установить, обновить или запустить остановленную службу — через UAC.
 fn install(app: &Shared) {
-    let arg = if SVC.with(|s| s.get().0) == 7 { "--restart-service" } else { "--install-service" };
+    let arg = if SVC.with(|s| s.get().0) == 7 { "--restart-service".to_string() } else { crate::app::install_service_arg(app) };
     SVC.with(|s| s.set((5, false)));
     refresh(app);
     std::thread::spawn(move || {
-        let ok = std::env::current_exe().ok().and_then(|exe| winsys::run_elevated(&exe, arg));
+        let ok = std::env::current_exe().ok().and_then(|exe| winsys::run_elevated(&exe, &arg));
         let _ = slint::invoke_from_event_loop(move || {
             if ok != Some(0) {
                 NOTE.with(|n| *n.borrow_mut() = if ok.is_none() { "Отменено".into() } else { "Не получилось — подробности в service.log".into() });

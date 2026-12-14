@@ -99,7 +99,7 @@ pub fn render(pct: u8, level: Level, size_px: i32, light_taskbar: bool, look: Lo
 }
 
 /// ARGB-пиксели значка (строки сверху вниз).
-fn pixels(pct: u8, level: Level, size_px: i32, light_taskbar: bool, look: Look) -> Vec<u32> {
+pub fn pixels(pct: u8, level: Level, size_px: i32, light_taskbar: bool, look: Look) -> Vec<u32> {
     if look.logo { mark_pixels(size_px, look.spark) } else { digit_pixels(pct, level, size_px, light_taskbar, look.frame) }
 }
 

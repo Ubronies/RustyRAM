@@ -25,7 +25,7 @@ pub struct Cleaned { pub freed: u64, pub failed: Vec<String>, pub note: Option<&
 
 /// Очистить по галочкам: системное — через службу, если она есть и мы админ; свои процессы — сами.
 /// Блокирует: звать из фонового потока.
-pub fn clean_now(areas: Areas) -> Cleaned {
+pub fn clean_now(areas: Areas, exclude: &[String]) -> Cleaned {
     let before = mem::status().avail;
     let mut failed = vec![];
     let mut note = None;
@@ -37,14 +37,14 @@ pub fn clean_now(areas: Areas) -> Cleaned {
                 Err(e) => failed.push(format!("служба: {e:?}")),
             },
             // службы нет (или она нам не доверяет), а права есть — чистим всё сами
-            _ if rustyram::winsys::is_elevated() => failed = clean::system(areas).failed.into_iter().map(String::from).collect(),
+            _ if rustyram::winsys::is_elevated() => failed = clean::system(areas, exclude).failed.into_iter().map(String::from).collect(),
             Ok(_) => note = Some("Системную очистку делает служба сама; вручную — только администратор"),
             Err(SvcErr::Outdated { .. }) => note = Some("Служба устарела — переустановите её"),
             Err(SvcErr::Newer { .. }) => note = Some("Служба новее программы — обновите программу"),
             Err(_) => note = Some("Без службы чищу только ваши программы"),
         }
     }
-    if areas.own_ws || areas.all_ws { clean::own_processes(); }
+    if areas.own_ws || areas.all_ws { clean::own_processes(exclude); }
     Cleaned { freed: mem::status().avail.saturating_sub(before), failed, note }
 }
 
@@ -289,7 +289,7 @@ fn auto_tick(a: &mut App, load_pct: u8) -> bool {
         }
     }
     if a.svc_up || a.busy { return false; }
-    match a.sched.due(now, load_pct) {
+    match a.sched.due(now, load_pct, rustyram::winsys::on_battery()) {
         Some(why) => { applog::log(&format!("автоочистка: {why:?}")); true }
         None => false,
     }
@@ -370,6 +370,25 @@ fn sample_leaks(a: &mut App) {
 
 pub fn open_settings(app: &Shared) { settings_ui::open(app, Section::Overview); }
 
+/// Аргумент установки службы: сразу с правилами программы (один набор на всё).
+pub fn install_service_arg(app: &Shared) -> String {
+    format!("--install-service {}", rustyram::ipc::config_arg(&app.borrow().settings.service_config()))
+}
+
+/// «Поджать» у программы целиком: все её процессы, итог — у каждой строки.
+pub fn trim_group(app: &Shared, key: &str) {
+    let pids: Vec<u32> = rustyram::procs::own().into_iter().filter(|p| p.name.to_lowercase() == key).map(|p| p.pid).collect();
+    let got: Vec<Option<u64>> = pids.iter().map(|&pid| clean::trim_pid(pid)).collect();
+    let freed = if got.iter().all(Option::is_none) { None } else { Some(got.iter().flatten().sum()) };
+    let (text, ok) = popup::trim_badge(freed);
+    applog::log(&format!("поджать {key} ({} шт.): {text}", pids.len()));
+    { let mut a = app.borrow_mut(); for pid in &pids { a.trimmed.insert(*pid, (text.clone(), ok, Instant::now())); } }
+    popup::refresh(app);
+    settings_ui::refresh(app);
+    let a = Rc::downgrade(app);
+    slint::Timer::single_shot(Duration::from_secs(BADGE_S), move || if let Some(a) = a.upgrade() { popup::refresh(&a); settings_ui::refresh(&a); });
+}
+
 fn on_cmd(app: &Shared, cmd: TrayCmd) {
     match cmd {
         TrayCmd::Popup => popup::toggle(app),
@@ -380,7 +399,7 @@ fn on_cmd(app: &Shared, cmd: TrayCmd) {
         TrayCmd::Quit => tray::exit_now(),
         TrayCmd::Threshold(v) => {
             { let mut a = app.borrow_mut(); a.settings.auto = settings_ui::picked(a.settings.auto, 0, v); a.apply_auto(); }
-            settings_ui::save_and_fill(app);
+            settings_ui::rules_changed(app);
         }
     }
 }
@@ -389,11 +408,11 @@ pub fn start_clean(app: &Shared) { start_clean_with(app, false); }
 
 /// `auto` — автоочистка: без «тормозных» областей.
 fn start_clean_with(app: &Shared, auto: bool) {
-    let areas = {
+    let (areas, exclude) = {
         let mut a = app.borrow_mut();
         if a.busy { return; }
         a.busy = true;
-        if auto { a.settings.areas.for_auto() } else { a.settings.areas }
+        (if auto { a.settings.areas.for_auto() } else { a.settings.areas }, a.settings.exclude.clone())
     };
     // отклик сразу: кнопки «нажаты» и крутятся; цифры обновит finish_clean
     popup::set_busy(true);
@@ -401,7 +420,7 @@ fn start_clean_with(app: &Shared, auto: bool) {
     // поток не держит Rc (он не Send): результат вернётся в поток UI через event loop и APP
     std::thread::spawn(move || {
         let started = Instant::now();
-        let r = clean_now(areas);
+        let r = clean_now(areas, &exclude);
         // быстрая очистка не должна мелькнуть: «Очищаю…» видно хотя бы полсекунды
         if let Some(rest) = Duration::from_millis(500).checked_sub(started.elapsed()) { std::thread::sleep(rest); }
         let _ = slint::invoke_from_event_loop(move || APP.with(|a| if let Some(app) = a.borrow().as_ref() { finish_clean(app, r) }));
@@ -421,6 +440,7 @@ fn finish_clean(app: &Shared, r: Cleaned) {
         let mut a = app.borrow_mut();
         a.busy = false;
         a.settings.freed_total_mb += mb;
+        a.settings.note_freed(mb);
         a.last_clean = Some((r.freed, Instant::now()));
         let _ = a.settings.save();
         a.settings.notify

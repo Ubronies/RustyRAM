@@ -202,6 +202,16 @@ unsafe fn icon_rgba(icon: windows_sys::Win32::UI::WindowsAndMessaging::HICON) ->
     }
 }
 
+/// Ноутбук сейчас от батареи (нет сети). Настольный или неизвестно — false.
+pub fn on_battery() -> bool {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    // SAFETY: структура на стеке
+    unsafe {
+        let mut st: SYSTEM_POWER_STATUS = std::mem::zeroed();
+        GetSystemPowerStatus(&mut st) != 0 && st.ACLineStatus == 0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

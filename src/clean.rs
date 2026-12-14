@@ -18,16 +18,49 @@ use windows_sys::Win32::System::ProcessStatus::{K32EmptyWorkingSet, K32EnumProce
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::Threading::*;
 
-/// Поджать рабочие наборы процессов текущего пользователя в текущей сессии (и себя).
-pub fn own_processes() -> Report {
+/// Поджать рабочие наборы процессов текущего пользователя в текущей сессии (и себя), кроме белого списка.
+pub fn own_processes(exclude: &[String]) -> Report {
     let before = crate::mem::status().avail;
-    trim_own();
+    trim_own(exclude);
     Report { freed: crate::mem::status().avail.saturating_sub(before), failed: vec![] }
 }
 
-fn trim_own() {
+fn trim_own(exclude: &[String]) {
     // SAFETY: h открыт с PROCESS_SET_QUOTA
-    for_own_processes(|h, _| unsafe { K32EmptyWorkingSet(h); });
+    for_own_processes(|h, _| if !excluded(h, exclude) { unsafe { K32EmptyWorkingSet(h); } });
+}
+
+/// Имя exe процесса строчными буквами («chrome.exe»); h — с QUERY_LIMITED_INFORMATION.
+pub(crate) fn image_name(h: HANDLE) -> Option<String> {
+    let mut buf = [0u16; 1024];
+    let mut n = buf.len() as u32;
+    // SAFETY: буфер с размером
+    if unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut n) } == 0 { return None; }
+    let path = String::from_utf16_lossy(&buf[..n as usize]);
+    Some(path.rsplit('\\').next().unwrap_or(&path).to_lowercase())
+}
+
+/// Процесс в белом списке (список уже строчными).
+fn excluded(h: HANDLE, exclude: &[String]) -> bool {
+    !exclude.is_empty() && image_name(h).is_some_and(|n| exclude.contains(&n))
+}
+
+/// Все процессы компьютера, кроме белого списка (служба: «Все программы» при непустом списке).
+fn trim_all_except(exclude: &[String]) -> bool {
+    // SAFETY: буфер pid с размером, хэндлы закрываем
+    unsafe {
+        let mut pids = vec![0u32; 8192];
+        let mut bytes = 0u32;
+        if K32EnumProcesses(pids.as_mut_ptr(), (pids.len() * 4) as u32, &mut bytes) == 0 { return false; }
+        for &pid in &pids[..bytes as usize / 4] {
+            if pid == 0 { continue; }
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA, 0, pid);
+            if h.is_null() { continue; }
+            if !excluded(h, exclude) { K32EmptyWorkingSet(h); }
+            CloseHandle(h);
+        }
+    }
+    true
 }
 
 /// Поджать один процесс (кнопка «Поджать» у строки): сколько байт ушло из его рабочего набора; None — нет доступа.
@@ -50,15 +83,16 @@ pub fn trim_pid(pid: u32) -> Option<u64> {
     }
 }
 
-/// Системная очистка по галочкам. Без привилегий каждая область попадает в `failed`.
-pub fn system(areas: Areas) -> Report {
+/// Системная очистка по галочкам, белый список не трогаем. Без привилегий каждая область попадает в `failed`.
+pub fn system(areas: Areas, exclude: &[String]) -> Report {
     let before = crate::mem::status().avail;
     enable_privilege("SeProfileSingleProcessPrivilege");
     enable_privilege("SeIncreaseQuotaPrivilege");
     let mut failed = vec![];
     let mut run = |on: bool, name: &'static str, ok: &dyn Fn() -> bool| if on && !ok() { failed.push(name) };
-    if areas.own_ws && !areas.all_ws { trim_own(); }
-    run(areas.all_ws, "Рабочие наборы всех процессов", &|| memory_list(2));
+    if areas.own_ws && !areas.all_ws { trim_own(exclude); }
+    // одной командой ядра — быстрее, но без исключений; есть белый список — по одному процессу
+    run(areas.all_ws, "Рабочие наборы всех процессов", &|| if exclude.is_empty() { memory_list(2) } else { trim_all_except(exclude) });
     run(areas.file_cache, "Системный кэш файлов", &|| {
         let mut c = FileCacheInfo { min_ws: usize::MAX, max_ws: usize::MAX, ..Default::default() };
         nt_set(SYSTEM_FILE_CACHE_INFORMATION_EX, (&mut c as *mut FileCacheInfo).cast(), size_of::<FileCacheInfo>() as u32)
@@ -181,15 +215,24 @@ mod tests {
     }
 
     #[test]
+    fn whitelist_matches_own_exe() {
+        // SAFETY: псевдохэндл своего процесса закрывать не нужно
+        let me = image_name(unsafe { GetCurrentProcess() }).expect("имя своего exe");
+        assert!(me.ends_with(".exe") && me == me.to_lowercase());
+        assert!(excluded(unsafe { GetCurrentProcess() }, &[me]));
+        assert!(!excluded(unsafe { GetCurrentProcess() }, &[]));
+    }
+
+    #[test]
     fn own_processes_works_without_admin() {
-        assert!(own_processes().failed.is_empty());
+        assert!(own_processes(&[]).failed.is_empty());
     }
 
     /// Из обычной (не админской) консоли: `cargo test -- --ignored system_needs_privileges`
     #[test]
     #[ignore]
     fn system_needs_privileges() {
-        let r = system(Areas::deep());
+        let r = system(Areas::deep(), &[]);
         assert!(r.failed.contains(&"Список ожидания (низкий приоритет)"), "{r:?}");
     }
 
@@ -197,7 +240,7 @@ mod tests {
     #[test]
     #[ignore]
     fn system_deep_as_admin() {
-        let r = system(Areas::deep());
+        let r = system(Areas::deep(), &[]);
         assert!(r.failed.is_empty(), "{r:?}");
     }
 }

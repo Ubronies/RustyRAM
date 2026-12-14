@@ -36,6 +36,7 @@ export component AppIcon inherits Rectangle {
 export component RamGauge inherits HorizontalLayout {
     in property <float> used;
     in property <float> cache;
+    in property <bool> show-pct: true;
     height: 22px;
     spacing: 12px;
     accessible-role: progress-indicator;
@@ -65,12 +66,55 @@ export component RamGauge inherits HorizontalLayout {
             animate width { duration: Theme.normal; easing: ease-out; }
         }
     }
-    Text {
+    if root.show-pct: Text {
         text: round(root.used * 100) + " %";
         font-size: 15px; font-weight: 600;
         color: Theme.text;
         vertical-alignment: center;
         min-width: 40px; horizontal-alignment: right;
+    }
+}
+
+// Кольцо загрузки: дуга 270° с разрывом внизу, в середине — процент и подпись.
+export component RingGauge inherits Rectangle {
+    in property <float> value;
+    in property <string> detail;
+    in property <color> tint: Theme.button;
+    width: 150px;
+    height: 150px;
+    accessible-role: progress-indicator;
+    accessible-value: round(root.value * 100) + " %";
+    property <float> v: max(0, min(1, root.value));
+    property <float> c: 75;
+    property <float> rr: 64;
+    property <angle> a0: 135deg;
+    property <angle> a1: 135deg + 270deg * v;
+    function arc(to: angle, large: bool) -> string {
+        "M " + (c + rr * cos(a0)) + " " + (c + rr * sin(a0)) + " A " + rr + " " + rr + " 0 " + (large ? "1" : "0") + " 1 "
+            + (c + rr * cos(to)) + " " + (c + rr * sin(to))
+    }
+    Path {
+        width: parent.width; height: parent.height;
+        viewbox-width: 150; viewbox-height: 150;
+        commands: arc(405deg, true);
+        stroke: Theme.track; stroke-width: 11px; stroke-line-cap: round;
+    }
+    if root.v > 0.005: Path {
+        width: parent.width; height: parent.height;
+        viewbox-width: 150; viewbox-height: 150;
+        commands: arc(a1, root.v * 270 > 180);
+        stroke: @linear-gradient(90deg, Theme.chip-from 0%, Theme.chip-to 100%);
+        stroke-width: 11px; stroke-line-cap: round;
+    }
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            Text { text: round(root.v * 100); color: root.tint; font-family: Theme.display-font; font-size: 40px; font-weight: 600; }
+            Text { text: " %"; color: root.tint; font-size: 20px; font-weight: 600; vertical-alignment: bottom; }
+        }
+        Text { text: "Занято"; color: Theme.secondary; font-size: 12px; horizontal-alignment: center; }
+        Text { text: root.detail; color: Theme.tertiary; font-size: 11px; horizontal-alignment: center; }
     }
 }
 
@@ -137,40 +181,31 @@ export component HourChart inherits Rectangle {
     }
 }
 
-export component StatCard inherits Card {
-    in property <string> title; in property <string> value; in property <image> icon;
-    in property <float> share; in property <bool> progress: true;
-    height: 112px;
-    VerticalLayout {
-        padding: 16px; spacing: 10px;
-        HorizontalLayout { spacing: 10px; Glyph { source: root.icon; width: 20px; height: 20px; } Label { text: root.title; overflow: elide; } }
-        Text { text: root.value; color: Theme.text; font-family: Theme.display-font; font-size: 24px; font-weight: 300; overflow: elide; }
-        if root.progress: HorizontalLayout {
-            spacing: 10px;
-            VerticalLayout { alignment: center; horizontal-stretch: 1; Bar { value: root.share; height: 6px; } }
-            Caption { text: round(root.share * 100) + " %"; wrap: no-wrap; vertical-alignment: center; }
-        }
+// Значок в трее на тёмной и светлой панели задач — настоящие пиксели. Щелчок — следующий вид:
+// эмблема → цифры без фона → в рамке → на плашке → снова эмблема.
+component TrayPreview inherits HorizontalLayout {
+    spacing: 8px;
+    function next() {
+        if Theme.tray-mode == 0 { Theme.tray-mode = 1; Theme.tray-frame = 0; }
+        else if Theme.tray-frame < 2 { Theme.tray-frame += 1; }
+        else { Theme.tray-mode = 0; }
+        Theme.appearance-changed();
     }
-}
-
-// Как будет выглядеть значок в трее: кусок тёмной панели задач.
-component TrayPreview inherits Rectangle {
-    width: 120px; height: 48px;
-    border-radius: Theme.radius-control;
-    background: #1c2630;
-    HorizontalLayout {
-        alignment: center; spacing: 14px;
-        Text { text: "^"; color: #c8d2da; font-size: 12px; vertical-alignment: center; }
-        Rectangle {
-            width: 24px; height: 24px; y: (parent.height - self.height) / 2;
-            border-radius: 5px;
-            border-width: Theme.tray-mode == 1 && Theme.tray-frame == 1 ? 1.5px : 0px;
-            border-color: white;
-            background: Theme.tray-mode == 1 && Theme.tray-frame == 2 ? #2d6588 : transparent;
-            if Theme.tray-mode == 0: Image { source: Glyphs.mark; width: 24px; height: 24px; image-rendering: pixelated; }
-            if Theme.tray-mode == 1: Text { text: "62"; color: white; font-size: Theme.tray-frame == 0 ? 15px : 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+    for t in [{light: false}, {light: true}]: Rectangle {
+        width: 96px; height: 52px;
+        border-radius: Theme.radius-control;
+        border-width: 1px; border-color: Theme.control-stroke;
+        background: t.light ? #e8edf2 : #1c2630;
+        accessible-role: button;
+        accessible-label: "Значок в трее, " + (t.light ? "светлая" : "тёмная") + " панель задач. Щёлкните, чтобы сменить вид";
+        accessible-action-default => { root.next(); }
+        HorizontalLayout {
+            alignment: center; spacing: 12px;
+            Text { text: "^"; color: t.light ? #3a4854 : #c8d2da; font-size: 12px; vertical-alignment: center; }
+            Image { source: t.light ? Theme.tray-on-light : Theme.tray-on-dark; width: 24px; height: 24px; y: (parent.height - self.height) / 2; }
+            Text { text: "РУС"; color: t.light ? #3a4854 : #c8d2da; font-size: 10px; vertical-alignment: center; }
         }
-        Text { text: "РУС"; color: #c8d2da; font-size: 11px; vertical-alignment: center; }
+        TouchArea { mouse-cursor: pointer; clicked => { root.next(); } }
     }
 }
 
@@ -255,7 +290,7 @@ export component AppearancePage inherits VerticalLayout {
                         enabled: Theme.tray-mode == 1;
                         changed(i) => { Theme.tray-frame = i; Theme.appearance-changed(); } }
                 }
-                Caption { text: "Когда памяти мало, цифры встают на розовую плашку, когда совсем мало — на красную."; }
+                Caption { text: "Когда памяти мало, цифры встают на розовую плашку, когда совсем мало — на красную. Щёлкните по превью, чтобы перебрать виды."; }
             }
             VerticalLayout { alignment: start; TrayPreview {} }
         }

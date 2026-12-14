@@ -8,6 +8,9 @@ export global Theme {
     in-out property <bool> motion: true;
     in-out property <int> tray-mode: 1; // значок в трее: 0 — эмблема, 1 — цифры
     in-out property <int> tray-frame: 0; // цифры: 0 — без фона, 1 — в рамке, 2 — на плашке
+    // значок трея на тёмной и на светлой панели задач — настоящие пиксели из trayicon.rs (рисует Rust)
+    in property <image> tray-on-dark;
+    in property <image> tray-on-light;
     in property <bool> system-motion: true;
     out property <bool> animated: motion && system-motion;
     callback appearance-changed();

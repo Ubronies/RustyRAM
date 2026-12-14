@@ -1,6 +1,6 @@
 """Эмблема RustyRAM — пиксельная планка памяти в цветах дракона Rusty.
 Рисунок берём из src/trayicon.rs (MARK, SPARK), чтобы значок в трее и значок программы не разошлись.
-→ ui/assets/mark.svg, mark-spark.svg, icon.svg, icon.ico и target/icon-preview.png."""
+→ ui/assets/mark.svg, mark-spark.svg, mark-squint.svg (прищур, пока идёт очистка), icon.svg, icon.ico и target/icon-preview.png."""
 import re
 from pathlib import Path
 from PIL import Image
@@ -30,9 +30,14 @@ def png(g):
                 im.putpixel((x, y), tuple(int(COLORS[c][i:i + 2], 16) for i in (1, 3, 5)) + (255,))
     return im
 
+def squint(g):  # глаза — одна полоска: строка 4 эмблемы остаётся, строки 2, 3 и 5 без белого
+    top = g.index(MARK[0])
+    return [r.replace("W", "S") if i - top in (2, 3, 5) else r for i, r in enumerate(g)]
+
 out = root / "ui" / "assets"
 (out / "mark.svg").write_text(svg(grid(False)), encoding="utf-8")
 (out / "mark-spark.svg").write_text(svg(grid(True)), encoding="utf-8")
+(out / "mark-squint.svg").write_text(svg(squint(grid(False))), encoding="utf-8")
 (out / "icon.svg").write_text(svg(grid(False)), encoding="utf-8")
 small = png(grid(False))
 big = {n: small.resize((n, n), Image.NEAREST) for n in (16, 32, 48, 256)}

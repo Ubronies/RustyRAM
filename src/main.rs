@@ -14,13 +14,14 @@ mod appearance;
 mod test_ui;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Mode { Tray, Service, InstallService, UninstallService, RestartService, AdminTask(bool), Settings, Uninstall, Install, Update, UninstallSystem }
+enum Mode { Tray, Service, InstallService, SvcConfig, UninstallService, RestartService, AdminTask(bool), Settings, Uninstall, Install, Update, UninstallSystem }
 
 /// Первый аргумент выбирает роль; неизвестное — обычный запуск в трее.
 fn mode(args: &[String]) -> Mode {
     match args.first().map(String::as_str) {
         Some("--service") => Mode::Service,
         Some("--install-service") => Mode::InstallService,
+        Some("--svc-config") => Mode::SvcConfig,
         Some("--uninstall-service") => Mode::UninstallService,
         Some("--restart-service") => Mode::RestartService,
         Some("--admin-task") => Mode::AdminTask(args.get(1).map(String::as_str) == Some("on")),
@@ -47,7 +48,9 @@ fn main() {
     };
     match mode(&args) {
         Mode::Service => done("служба", run::run()),
-        Mode::InstallService => done("установка службы", install::install_service()),
+        // вторым аргументом — правила программы: служба сразу чистит по ним, без второго окна UAC
+        Mode::InstallService => done("установка службы", install::install_service().and_then(|()| push_config(args.get(1)))),
+        Mode::SvcConfig => done("правила службы", push_config(args.get(1))),
         Mode::UninstallService => done("удаление службы", install::uninstall_service()),
         Mode::RestartService => done("перезапуск службы", install::restart_service()),
         Mode::AdminTask(on) => std::process::exit(app::set_admin_task(on).is_err() as i32),
@@ -62,6 +65,24 @@ fn main() {
     }
 }
 
+/// Отдать службе правила из аргумента (`ipc::config_arg`). Только что запущенной даём до 10 с проснуться.
+fn push_config(arg: Option<&String>) -> Result<(), String> {
+    use rustyram::ipc::{Request, Response};
+    use rustyram::svc_client::{Conn, TIMEOUT};
+    let Some(arg) = arg else { return Ok(()) };
+    let cfg = rustyram::ipc::config_from_arg(arg).ok_or("правила не разобрать")?;
+    for _ in 0..20 {
+        if let Ok(mut c) = Conn::open(TIMEOUT) {
+            return match c.call(Request::SetConfig { cfg }) {
+                Ok(Response::Ok) => Ok(()),
+                r => Err(format!("служба ответила: {r:?}")),
+            };
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    Err("служба не ответила".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,6 +94,8 @@ mod tests {
         assert_eq!(m(&[]), Mode::Tray);
         assert_eq!(m(&["--service"]), Mode::Service);
         assert_eq!(m(&["--install-service"]), Mode::InstallService);
+        assert_eq!(m(&["--install-service", "7b7d"]), Mode::InstallService);
+        assert_eq!(m(&["--svc-config", "7b7d"]), Mode::SvcConfig);
         assert_eq!(m(&["--uninstall-service"]), Mode::UninstallService);
         assert_eq!(m(&["--restart-service"]), Mode::RestartService);
         assert_eq!(m(&["--admin-task", "on"]), Mode::AdminTask(true));

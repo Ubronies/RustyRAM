@@ -2,15 +2,18 @@ import { KeyPress, FocusRing } from "a11y.slint";
 // Окно настроек в стиле Windows 11: меню слева, карточки справа. Всё применяется сразу, без «Сохранить».
 import { ScrollView } from "std-widgets.slint";
 import { Glyphs } from "glyphs.slint";
-import { Glyph, AppIcon, RamGauge, GaugeLegend, HourChart, AppearancePage, StatCard } from "visuals.slint";
+import { Glyph, AppIcon, RamGauge, RingGauge, HourChart, AppearancePage } from "visuals.slint";
 import { Theme } from "theme.slint";
-import { Label, Caption, Heading, FeedbackText, Card, Toggle, Button, Segmented, Link, Bar, ComboBox, Pill, Field } from "controls.slint";
+import { Label, Caption, Heading, FeedbackText, Card, Toggle, Button, Segmented, Link, Bar, ComboBox, Pill, Field, Slider } from "controls.slint";
 
 // tier: 0 — безопасно, 1 — заметно, 2 — будут тормоза; locked — без службы или прав не почистить
 export struct AreaRow { title: string, text: string, checked: bool, locked: bool, hint: string, tier: int }
 // ws — сколько в ОЗУ сейчас, mb — сколько выделено; badge — итог «Поджать» на несколько секунд
 // share — доля «в ОЗУ» от самой большой программы списка (полоска под именем)
-export struct ProcItem { pid: int, name: string, mb: string, ws: string, swap: string, leak: bool, badge: string, badge-ok: bool, icon: image, share: float }
+// Строка — программа целиком (все процессы одного exe, key — имя exe строчными) или, если раскрыта, её процесс (child).
+// excluded — в белом списке: автоочистка и общая очистка её не выгружают.
+export struct ProcItem { pid: int, key: string, name: string, count: int, child: bool, expanded: bool, excluded: bool,
+    mb: string, ws: string, swap: string, leak: bool, badge: string, badge-ok: bool, icon: image, share: float }
 // выпадающий список: подписи и выбранный номер
 export struct Pick { options: [string], index: int }
 
@@ -39,9 +42,14 @@ export global Cfg {
     in property <string> last-freed;
     in property <string> last-ago;
 
-    // Процессы
+    // Процессы: чип 0 — все, 1 — тяжёлые, 2 — браузеры, 3 — свёрнутые
     in property <[ProcItem]> procs;
+    in property <int> chip;
+    callback set-chip(int);
     callback trim(int);
+    callback trim-group(string);
+    callback toggle-group(string);
+    callback toggle-exclude(string);
     // сортировка: 0 — имя, 1 — всего, 2 — в ОЗУ, 3 — в подкачке; повторный щелчок переворачивает
     in property <int> proc-sort: 1;
     in property <bool> proc-asc;
@@ -49,8 +57,10 @@ export global Cfg {
     callback sort-procs(int);
     callback filter-procs(string);
 
-    // Очистка: 0 — быстрая, 1 — глубокая, 2 — свой набор
+    // Очистка: 0 — безопасная, 1 — глубокая, 2 — своя; estimate — «~1,8 ГБ», сколько обычно освобождает режим
     in property <int> preset;
+    in property <string> estimate;
+    in-out property <bool> areas-open;
     in property <[AreaRow]> areas;
     in property <bool> busy;
     in property <string> clean-note;
@@ -58,10 +68,15 @@ export global Cfg {
     callback toggle-area(int);
     callback clean-now();
 
-    // Автоочистка этой программы: списки порога, паузы и таймера (по порядку)
+    // Автоматизация: одни правила на программу и службу. Списки порога, паузы и таймера (по порядку);
+    // порог — ещё и ползунком: threshold 0 — выключен, last-threshold — куда ставить ползунок
     in property <[Pick]> picks;
     callback pick(int, int);
+    in property <int> threshold;
+    in property <int> last-threshold: 90;
+    callback set-threshold(int);
     in-out property <bool> fullscreen;
+    in-out property <bool> battery;
     in property <string> hotkey;
     in property <string> hotkey-error;
     // нажатое в поле горячей клавиши: текст клавиши и Ctrl, Alt, Shift, Win
@@ -80,15 +95,19 @@ export global Cfg {
     in property <bool> admin-start;
     callback restart-admin();
     callback set-admin-start(bool);
-    in property <bool> svc-cfg-loaded;
-    in property <[Pick]> svc-picks;
-    callback svc-pick(int, int);
+    // служба чистит по другим правилам — кнопка «Применить»; режим: true — служба 24/7
+    in property <bool> svc-dirty;
+    callback apply-service();
+    callback set-mode(bool);
     in property <string> svc-note;
     in property <string> svc-log;
     callback install();
     callback uninstall();
     callback start-service();
     callback open-log();
+
+    // Настройки: вкладка 0 — общие, 1 — вид, 2 — о программе
+    in-out property <int> settings-tab;
 
     // О программе
     in property <string> update-status;
@@ -171,13 +190,6 @@ component Row inherits Rectangle {
 
 component Sep inherits Rectangle { height: 1px; background: Theme.separator; }
 
-component Section inherits Text {
-    color: Theme.text;
-    font-family: Theme.display-font;
-    font-size: Theme.body-strong;
-    font-weight: 600;
-}
-
 // Выпадающий список значения автоочистки.
 component Choice inherits ComboBox {
     width: 132px;
@@ -225,57 +237,150 @@ component HotkeyBox inherits Rectangle {
     }
 }
 
+// Полоса со значением справа: «Физическая: 11,8 / 16 ГБ        74 %».
+component MeterRow inherits VerticalLayout {
+    in property <string> title; in property <string> value; in property <float> share; in property <bool> bar: true;
+    spacing: 6px;
+    HorizontalLayout {
+        Label { text: root.title + ": " + root.value; horizontal-stretch: 1; }
+        if root.bar: Label { text: round(root.share * 100) + " %"; font-weight: 600; }
+    }
+    if root.bar: Bar { value: root.share; height: 6px; }
+}
+
+// Одна область очистки в сетке «Областей очистки».
+component AreaCell inherits HorizontalLayout {
+    in property <AreaRow> a; in property <int> i;
+    spacing: 12px;
+    padding: 12px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 3px;
+        alignment: center;
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Label { text: a.title; font-weight: 600; opacity: a.locked ? 0.6 : 1; wrap: word-wrap; }
+            if a.tier > 0: Pill { text: a.tier == 1 ? "Заметно" : "Будут тормоза"; tint: a.tier == 1 ? Theme.orange : Theme.red; }
+        }
+        Caption { text: a.text; }
+        if a.locked: Caption { text: a.hint; color: Theme.tertiary; }
+        if a.checked && a.tier == 2: Caption {
+            text: "Включено: после очистки всё открытое какое-то время будет подтормаживать. Автоочистка эту область не трогает.";
+            color: Theme.red;
+        }
+    }
+    // замок вместо переключателя: без службы или прав не почистить
+    if !a.locked: VerticalLayout { alignment: center; Toggle { label: a.title; on: a.checked; controlled: true; toggled => { Cfg.toggle-area(root.i); } } }
+    if a.locked: VerticalLayout { alignment: center; Glyph { source: Glyphs.lock; tint: Theme.tertiary; accessible-role: text; accessible-label: a.hint; } }
+}
+
+// Подпись к полосе столбиком: «■ Программы» и под ней «9,4 ГБ».
+component LegendCol inherits VerticalLayout {
+    in property <int> kind; in property <string> title; in property <string> value;
+    spacing: 3px; horizontal-stretch: 1;
+    HorizontalLayout {
+        spacing: 6px;
+        VerticalLayout { alignment: center; Rectangle {
+            width: 10px; height: 10px; border-radius: 5px;
+            border-width: root.kind == 2 ? 1px : 0px; border-color: Theme.strong-stroke;
+            background: root.kind == 0 ? Theme.button : root.kind == 1 ? Theme.accent.with-alpha(0.45) : Theme.track;
+        } }
+        Caption { text: root.title; wrap: no-wrap; }
+    }
+    Label { text: root.value; font-weight: 600; font-size: 15px; wrap: no-wrap; }
+}
+
 component OverviewPage inherits VerticalLayout {
     spacing: 12px;
     Card {
-        VerticalLayout {
-            padding: 20px; spacing: 14px;
-            HorizontalLayout {
-                spacing: 24px;
-                VerticalLayout {
-                    alignment: center; spacing: 0px;
-                    Text { text: round(Cfg.ram * 100) + " %"; color: Theme.text; font-family: Theme.display-font; font-size: 48px; font-weight: 300; }
-                    Caption { text: "Занято " + Cfg.ram-text; font-size: 13px; wrap: no-wrap; }
+        HorizontalLayout {
+            padding: 18px; spacing: 24px;
+            RingGauge { width: 140px; height: 140px; value: Cfg.ram; detail: Cfg.ram-text; tint: Cfg.ram >= 0.9 ? Theme.red : Theme.text; }
+            VerticalLayout {
+                alignment: center; spacing: 14px; horizontal-stretch: 1;
+                RamGauge { used: Cfg.ram; cache: Cfg.cache; show-pct: false; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    LegendCol { kind: 0; title: "Программы"; value: Cfg.used-gb; }
+                    LegendCol { kind: 1; title: "Кэш"; value: Cfg.cache-gb; }
+                    LegendCol { kind: 2; title: "Свободно"; value: Cfg.free-gb; }
                 }
-                VerticalLayout {
-                    alignment: center; spacing: 10px; horizontal-stretch: 1;
-                    RamGauge { used: Cfg.ram; cache: Cfg.cache; }
-                    GaugeLegend { used: Cfg.used-gb; cache: Cfg.cache-gb; free: Cfg.free-gb; }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    Button { primary: true; height: 44px; icon: Glyphs.clean; text: Cfg.busy ? "Очищаю…" : "Очистить"; busy: Cfg.busy; clicked => { Cfg.clean-now(); } }
-                }
+                if Cfg.clean-note != "": Caption { text: Cfg.clean-note; }
             }
-            if Cfg.last-freed != "" || Cfg.clean-note != "": HorizontalLayout {
-                spacing: 8px;
-                if Cfg.last-freed != "": VerticalLayout { alignment: center; Rectangle { width: 10px; height: 10px; border-radius: 5px; background: Theme.green; } }
-                if Cfg.last-freed != "": Label { text: "Освобождено " + Cfg.last-freed + " · " + Cfg.last-ago; color: Theme.green; font-weight: 600; }
-                if Cfg.clean-note != "": Caption { text: Cfg.clean-note; horizontal-stretch: 1; vertical-alignment: center; }
+            Rectangle { width: 1px; background: Theme.separator; }
+            VerticalLayout {
+                alignment: center; spacing: 10px; width: 264px;
+                Segmented {
+                    label: "Режим очистки";
+                    options: ["Безопасная", "Глубокая", "Своя"];
+                    segment-width: 86px;
+                    controlled: true;
+                    selected: Cfg.preset;
+                    disabled: [false, false, true];
+                    changed(i) => { Cfg.set-preset(i); }
+                }
+                Button {
+                    primary: true; height: 44px; icon: Glyphs.clean; busy: Cfg.busy;
+                    text: Cfg.busy ? "Очищаю…" : Cfg.estimate != "" ? "Очистить (" + Cfg.estimate + ")" : "Очистить";
+                    clicked => { Cfg.clean-now(); }
+                }
+                Caption {
+                    horizontal-alignment: right;
+                    text: (Cfg.last-freed != "" ? "Освобождено " + Cfg.last-freed + " · " + Cfg.last-ago + "\n" : "") + "Всего освобождено: " + Cfg.freed-text;
+                }
             }
         }
     }
     HorizontalLayout {
         spacing: 12px;
-        StatCard { horizontal-stretch: 1; title: "Выделено / предел"; value: Cfg.commit-text; share: Cfg.commit; icon: Glyphs.memory; }
-        StatCard { horizontal-stretch: 1; title: "Файл подкачки"; value: Cfg.swap-text; share: Cfg.swap; icon: Glyphs.cache; }
-        StatCard { horizontal-stretch: 1; title: "Системный кэш"; value: Cfg.cache-text; icon: Glyphs.folder; progress: false; }
+        Card {
+            horizontal-stretch: 3;
+            VerticalLayout {
+                padding: 16px; spacing: 10px;
+                Label { text: "Использование ОЗУ за час"; font-weight: 600; }
+                HourChart { height: 140px; line: Cfg.line; area: Cfg.area; scale: true; }
+            }
+        }
+        Card {
+            horizontal-stretch: 2;
+            VerticalLayout {
+                padding: 16px; spacing: 14px; alignment: start;
+                Label { text: "Физическая память и подкачка"; font-weight: 600; }
+                MeterRow { title: "Физическая"; value: Cfg.ram-text; share: Cfg.ram; }
+                MeterRow { title: "Выделено"; value: Cfg.commit-text; share: Cfg.commit; }
+                MeterRow { title: "Файл подкачки"; value: Cfg.swap-text; share: Cfg.swap; }
+                MeterRow { title: "Системный кэш"; value: Cfg.cache-text; bar: false; }
+            }
+        }
     }
     Card {
         VerticalLayout {
-            padding: 16px; spacing: 10px;
-            Label { text: "За последний час"; font-weight: 600; }
-            HourChart { height: 120px; line: Cfg.line; area: Cfg.area; scale: true; }
-        }
-    }
-    Card {
-        Row { icon: Glyphs.chart; title: "Всего освобождено"; hint: "За время работы RustyRAM на этом компьютере.";
-            Label { text: Cfg.freed-text; font-weight: 600; font-size: 15px; }
-        }
-    }
-    if !Cfg.elevated && !(Cfg.svc == 1 && Cfg.admin): Card {
-        Row { icon: Glyphs.shield; title: "Работаю без прав администратора"; hint: "Доступны ваши программы. Системные области требуют подтверждения прав.";
-            Button { shield: true; text: "Запустить с правами"; clicked => { Cfg.restart-admin(); } }
+            // заголовок-аккордеон: щелчок раскрывает все области
+            Rectangle {
+                height: 60px;
+                accessible-role: button;
+                accessible-label: "Области очистки";
+                accessible-expanded: Cfg.areas-open;
+                accessible-action-default => { Cfg.areas-open = !Cfg.areas-open; }
+                background: hd.has-hover ? Theme.subtle : transparent;
+                border-radius: Theme.radius;
+                HorizontalLayout {
+                    padding-left: 16px; padding-right: 16px; spacing: 12px;
+                    VerticalLayout {
+                        alignment: center; horizontal-stretch: 1; spacing: 2px;
+                        Label { text: "Области очистки"; font-weight: 600; }
+                        Caption { text: "Что входит в режим. Безопасная не замедляет работу, Глубокая ещё выгружает ваши программы, красное — только вручную."; }
+                    }
+                    Text { text: Cfg.areas-open ? "\u{E70E}" : "\u{E70D}"; font-family: Theme.icons; font-size: 12px; color: Theme.secondary; vertical-alignment: center; }
+                }
+                hd := TouchArea { mouse-cursor: pointer; clicked => { Cfg.areas-open = !Cfg.areas-open; } }
+            }
+            if Cfg.areas-open: Sep {}
+            if Cfg.areas-open: GridLayout {
+                padding: 4px;
+                for a[i] in Cfg.areas: AreaCell { a: a; i: i; row: i / 2; col: Math.mod(i, 2); }
+            }
         }
     }
 }
@@ -294,17 +399,53 @@ component SortHead inherits Rectangle {
     TouchArea { mouse-cursor: pointer; clicked => { Cfg.sort-procs(root.key); } }
 }
 
+// Чип фильтра над списком процессов.
+component FilterChip inherits Rectangle {
+    in property <string> text; in property <int> i;
+    property <bool> on: Cfg.chip == root.i;
+    height: 30px;
+    width: t.preferred-width + 28px;
+    border-radius: 15px;
+    border-width: 1px;
+    border-color: on ? transparent : Theme.control-stroke;
+    background: on ? Theme.button : ta.has-hover ? Theme.subtle : Theme.control;
+    accessible-role: button; accessible-label: "Показать: " + text; accessible-checked: on;
+    accessible-action-default => { Cfg.set-chip(root.i); }
+    t := Text { text: root.text; color: on ? Theme.on-button : Theme.text; font-size: Theme.body; vertical-alignment: center; horizontal-alignment: center; }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { Cfg.set-chip(root.i); } }
+}
+
+// Щит белого списка у строки программы.
+component ExcludeButton inherits Rectangle {
+    in property <ProcItem> p;
+    width: 32px; height: 28px;
+    border-radius: Theme.radius-control;
+    background: ta.has-hover ? Theme.subtle : transparent;
+    accessible-role: button;
+    accessible-label: p.excluded ? "Убрать из белого списка" : "В белый список: автоочистка не будет выгружать";
+    accessible-checked: p.excluded;
+    accessible-action-default => { Cfg.toggle-exclude(p.key); }
+    Glyph { source: p.excluded ? Glyphs.lock : Glyphs.shield; tint: p.excluded ? Theme.accent : Theme.tertiary; width: 18px; height: 18px; }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { Cfg.toggle-exclude(p.key); } }
+}
+
 component ProcessesPage inherits VerticalLayout {
     spacing: 10px;
     HorizontalLayout {
-        spacing: 16px;
-        Caption { horizontal-stretch: 1; vertical-alignment: center;
-            text: "«Поджать» убирает из ОЗУ то, чем программа сейчас не пользуется: она продолжит работать и подтянет нужное обратно. «В подкачке» — часть, которой нет в ОЗУ."; }
+        spacing: 8px;
+        FilterChip { text: "Все"; i: 0; }
+        FilterChip { text: "Тяжёлые, от 500 МБ"; i: 1; }
+        FilterChip { text: "Браузеры"; i: 2; }
+        FilterChip { text: "Свёрнутые"; i: 3; }
+        Rectangle { horizontal-stretch: 1; }
         Rectangle {
             width: 240px; height: 34px;
             search := Field { width: parent.width; inset: 34px; placeholder: "Поиск программы…"; edited(t) => { Cfg.filter-procs(t); } }
             Glyph { source: Glyphs.search; x: 10px; y: (parent.height - self.height) / 2; width: 16px; height: 16px; }
         }
+    }
+    Caption {
+        text: "Одна строка — программа со всеми её процессами. «Поджать» убирает из ОЗУ то, чем программа сейчас не пользуется. Щит — белый список: автоочистка такую программу не выгружает.";
     }
     Card {
         VerticalLayout {
@@ -315,25 +456,38 @@ component ProcessesPage inherits VerticalLayout {
                 padding-right: 16px;
                 spacing: 12px;
                 SortHead { text: "Программа"; key: 0; horizontal-stretch: 1; }
-                SortHead { text: "Всего"; key: 1; width: 80px; right: true; }
-                SortHead { text: "В ОЗУ"; key: 2; width: 80px; right: true; }
-                SortHead { text: "В подкачке"; key: 3; width: 80px; right: true; }
-                Rectangle { width: 84px; }
+                SortHead { text: "Всего"; key: 1; width: 76px; right: true; }
+                SortHead { text: "В ОЗУ"; key: 2; width: 76px; right: true; }
+                SortHead { text: "В подкачке"; key: 3; width: 76px; right: true; }
+                Rectangle { width: 32px + 12px + 84px; }
             }
             Sep {}
             for p[i] in Cfg.procs: VerticalLayout {
                 if i > 0: Sep {}
                 HorizontalLayout {
-                    height: 46px;
-                    padding-left: 16px;
+                    height: p.child ? 36px : 46px;
+                    padding-left: p.child ? 64px : 10px;
                     padding-right: 16px;
                     spacing: 12px;
-                    VerticalLayout { alignment: center; AppIcon { source: p.icon; } }
+                    if !p.child && p.count <= 1: Rectangle { width: 20px; }
+                    if !p.child && p.count > 1: Rectangle {
+                        width: 20px;
+                        accessible-role: button;
+                        accessible-label: p.expanded ? "Свернуть процессы" : "Показать процессы";
+                        accessible-action-default => { Cfg.toggle-group(p.key); }
+                        Text { text: p.expanded ? "\u{E70D}" : "\u{E76C}"; font-family: Theme.icons; font-size: 10px; color: Theme.secondary;
+                            horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { mouse-cursor: pointer; clicked => { Cfg.toggle-group(p.key); } }
+                    }
+                    if !p.child: VerticalLayout { alignment: center; AppIcon { source: p.icon; } }
                     VerticalLayout {
                         alignment: center; spacing: 5px; horizontal-stretch: 1;
                         HorizontalLayout {
                             spacing: 8px;
-                            Label { text: p.name; overflow: elide; horizontal-stretch: 1; }
+                            if p.child: Caption { text: p.name; vertical-alignment: center; }
+                            if !p.child: Label { text: p.name; overflow: elide; }
+                            if !p.child && p.count > 1: Caption { text: p.count + " проц."; vertical-alignment: center; wrap: no-wrap; }
+                            Rectangle { horizontal-stretch: 1; }
                             if p.leak: Pill { text: "↑ растёт"; tint: Theme.orange; accessible-role: text; accessible-label: "Растёт уже час — похоже на утечку памяти"; }
                             if p.badge != "": FeedbackText {
                                 text: p.badge;
@@ -343,7 +497,7 @@ component ProcessesPage inherits VerticalLayout {
                                 vertical-alignment: center;
                             }
                         }
-                        HorizontalLayout {
+                        if !p.child: HorizontalLayout {
                             Rectangle {
                                 height: 4px; max-width: 160px; horizontal-stretch: 1; border-radius: 2px; background: Theme.track;
                                 Rectangle { x: 0; width: parent.width * p.share; border-radius: 2px; background: Theme.accent; }
@@ -351,10 +505,15 @@ component ProcessesPage inherits VerticalLayout {
                             Rectangle { horizontal-stretch: 0.01; }
                         }
                     }
-                    Label { text: p.mb; width: 80px; font-weight: 600; horizontal-alignment: right; }
-                    Label { text: p.ws; width: 80px; horizontal-alignment: right; }
-                    Caption { text: p.swap; width: 80px; horizontal-alignment: right; vertical-alignment: center; }
-                    VerticalLayout { alignment: center; width: 84px; Button { text: "Поджать"; height: 28px; clicked => { Cfg.trim(p.pid); } } }
+                    Label { text: p.mb; width: 76px; font-weight: p.child ? 400 : 600; horizontal-alignment: right; }
+                    Label { text: p.ws; width: 76px; horizontal-alignment: right; }
+                    Caption { text: p.swap; width: 76px; horizontal-alignment: right; vertical-alignment: center; }
+                    if !p.child: VerticalLayout { alignment: center; ExcludeButton { p: p; } }
+                    if p.child: Rectangle { width: 32px; }
+                    VerticalLayout {
+                        alignment: center; width: 84px;
+                        Button { text: "Поджать"; height: 28px; clicked => { if p.child { Cfg.trim(p.pid); } else { Cfg.trim-group(p.key); } } }
+                    }
                 }
             }
             if Cfg.procs.length == 0: Caption { height: 60px; text: "Ничего не нашлось"; horizontal-alignment: center; vertical-alignment: center; }
@@ -367,202 +526,132 @@ component ProcessesPage inherits VerticalLayout {
     }
 }
 
-component CleaningPage inherits VerticalLayout {
+// Заголовок карточки со значком: «Триггеры очистки».
+component CardHead inherits HorizontalLayout {
+    in property <image> icon; in property <string> text;
+    padding: 16px; padding-bottom: 12px; spacing: 10px;
+    VerticalLayout { alignment: center; Glyph { source: root.icon; tint: Theme.secondary; } }
+    Label { text: root.text; font-weight: 600; font-size: 15px; vertical-alignment: center; horizontal-stretch: 1; }
+}
+
+component AutoPage inherits VerticalLayout {
+    property <bool> service: Cfg.svc == 1 || Cfg.svc == 3 || Cfg.svc == 4 || Cfg.svc == 6 || Cfg.svc == 7;
     spacing: 12px;
     Card {
-        Row {
-            icon: Glyphs.clean;
-            title: "Что чистить";
-            hint: "Быстрая — только безопасное, программы остаются в памяти. Глубокая — ещё выгрузить ваши программы: освобождает больше, но свёрнутые на миг подтормаживают. Красное — только вручную, в «Своём наборе».";
-            Segmented {
-                options: ["Быстрая", "Глубокая", "Свой набор"];
-                controlled: true;
-                selected: Cfg.preset;
-                disabled: [false, false, true];
-                changed(i) => { Cfg.set-preset(i); }
-            }
-        }
-    }
-    Card {
         VerticalLayout {
-            for a[i] in Cfg.areas: VerticalLayout {
-                if i > 0: Sep {}
-                HorizontalLayout {
-                    padding: 14px;
-                    padding-left: 16px;
-                    padding-right: 16px;
-                    spacing: 14px;
-                    // значки областей по порядку AREAS в settings_ui.rs
-                    VerticalLayout { alignment: center;
-                        Glyph { source: [Glyphs.cache, Glyphs.settings, Glyphs.memory, Glyphs.folder, Glyphs.processes, Glyphs.warning][i];
-                            tint: a.tier == 2 ? Theme.red : Theme.secondary; }
-                    }
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        spacing: 3px;
-                        alignment: center;
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: start;
-                            Label { text: a.title; font-weight: 600; opacity: a.locked ? 0.6 : 1; }
-                            if a.tier > 0: Pill {
-                                text: a.tier == 1 ? "Заметно" : "Будут тормоза";
-                                tint: a.tier == 1 ? Theme.orange : Theme.red;
-                            }
-                        }
-                        Caption { text: a.text; }
-                        if a.locked: Caption { text: a.hint; color: Theme.tertiary; }
-                        if a.checked && a.tier == 2: Caption {
-                            text: "Включено: после очистки всё открытое какое-то время будет подтормаживать. Автоочистка эту область всё равно не трогает.";
-                            color: Theme.red;
-                        }
-                    }
-                    // замок вместо переключателя: без службы или прав не почистить
-                    if !a.locked: VerticalLayout { alignment: center; Toggle { label: a.title; on: a.checked; controlled: true; toggled => { Cfg.toggle-area(i); } } }
-                    if a.locked: VerticalLayout { alignment: center; Glyph { source: Glyphs.lock; tint: Theme.tertiary; accessible-role: text; accessible-label: a.hint; } }
-                }
-            }
-        }
-    }
-    HorizontalLayout {
-        spacing: 16px;
-        Button { primary: true; height: 40px; icon: Glyphs.clean; text: Cfg.busy ? "Очищаю…" : "Очистить выбранное"; busy: Cfg.busy; clicked => { Cfg.clean-now(); } }
-        if Cfg.last-freed != "": Label { text: "Освобождено " + Cfg.last-freed + " · " + Cfg.last-ago; color: Theme.green; }
-        Rectangle { horizontal-stretch: 1; }
-    }
-}
-component AutoPage inherits VerticalLayout {
-    spacing: 8px;
-    Section { text: "Эта программа"; }
-    Caption { text: "Пока RustyRAM запущена. Чистит то, что выбрано в «Очистке», кроме красного — его только вручную."; }
-    Card {
-        VerticalLayout {
+            CardHead { icon: Glyphs.settings; text: "Триггеры очистки"; }
+            Sep {}
             Row {
                 icon: Glyphs.memory;
-                title: "Чистить, когда занято больше";
-                hint: "Как у Mem Reduct: 90 % — хороший выбор. Выкл — только по таймеру.";
-                Choice { options: Cfg.picks[0].options; selected: Cfg.picks[0].index; chosen(i) => { Cfg.pick(0, i); } }
+                title: Cfg.threshold > 0 ? "Порог заполнения ОЗУ: " + Cfg.threshold + " %" : "Порог заполнения ОЗУ: выключен";
+                hint: "Чистить, когда занято больше. Как у Mem Reduct: 90 % — хороший выбор.";
+                HorizontalLayout {
+                    spacing: 12px;
+                    Slider {
+                        width: 200px; minimum: 50; maximum: 95; step: 5;
+                        enabled: Cfg.threshold > 0;
+                        value: Cfg.threshold > 0 ? Cfg.threshold : Cfg.last-threshold;
+                        released(v) => { Cfg.set-threshold(v); }
+                    }
+                    Toggle { label: "Чистить по порогу"; on: Cfg.threshold > 0; controlled: true;
+                        toggled(v) => { Cfg.set-threshold(v ? Cfg.last-threshold : 0); } }
+                }
             }
             Sep {}
             Row {
                 title: "Но не чаще, чем раз в";
                 indent: 34px;
-                Choice { options: Cfg.picks[1].options; selected: Cfg.picks[1].index; enabled: Cfg.picks[0].index != 0; chosen(i) => { Cfg.pick(1, i); } }
+                Choice { options: Cfg.picks[1].options; selected: Cfg.picks[1].index; enabled: Cfg.threshold > 0; chosen(i) => { Cfg.pick(1, i); } }
             }
             Sep {}
             Row {
                 icon: Glyphs.clock;
-                title: "И по таймеру каждые";
+                title: "Интервал таймера";
                 hint: "Чистит, даже если памяти хватает.";
                 Choice { options: Cfg.picks[2].options; selected: Cfg.picks[2].index; chosen(i) => { Cfg.pick(2, i); } }
             }
             Sep {}
             Row {
-                icon: Glyphs.dashboard;
-                title: "Не чистить, пока открыта игра или видео на весь экран";
-                Toggle { on: Cfg.fullscreen; toggled(v) => { Cfg.fullscreen = v; Cfg.changed(); } }
+                icon: Glyphs.keyboard;
+                title: "Горячая клавиша";
+                hint: Cfg.hotkey-error != "" ? Cfg.hotkey-error : "Щёлкните и нажмите сочетание с Ctrl, Alt, Shift или Win. Backspace — без клавиши.";
+                HotkeyBox { text: Cfg.hotkey; bad: Cfg.hotkey-error != ""; }
             }
         }
     }
     Card {
         VerticalLayout {
-            Row {
-                icon: Glyphs.keyboard;
-                title: "Горячая клавиша очистки";
-                hint: Cfg.hotkey-error != "" ? Cfg.hotkey-error : "Щёлкните и нажмите сочетание с Ctrl, Alt, Shift или Win. Backspace — без клавиши.";
-                HotkeyBox { text: Cfg.hotkey; bad: Cfg.hotkey-error != ""; }
-            }
+            CardHead { icon: Glyphs.shield; text: "Умные паузы"; }
             Sep {}
             Row {
-                icon: Glyphs.info;
-                title: "Сообщать, сколько освобождено";
-                hint: "Уведомление Windows, когда окно RustyRAM закрыто.";
-                Toggle { on: Cfg.notify; toggled(v) => { Cfg.notify = v; Cfg.changed(); } }
+                icon: Glyphs.dashboard;
+                title: "Не чистить, пока открыта игра или видео на весь экран";
+                hint: "Служба тоже ждёт, пока у кого-то открыто полноэкранное.";
+                Toggle { on: Cfg.fullscreen; toggled(v) => { Cfg.fullscreen = v; Cfg.changed(); } }
             }
             Sep {}
             Row {
                 icon: Glyphs.power;
-                title: "Запускать при входе в Windows";
-                Toggle { on: Cfg.autostart; toggled(v) => { Cfg.autostart = v; Cfg.changed(); } }
-            }
-            if Cfg.admin-member: Sep {}
-            if Cfg.admin-member: Row {
-                icon: Glyphs.shield;
-                title: "Сразу с правами администратора, без окна UAC";
-                hint: "Как у многих утилит: один раз подтвердите в UAC, и дальше RustyRAM всегда стартует с полными правами — через задачу планировщика Windows.";
-                Toggle { on: Cfg.admin-start; controlled: true; toggled(v) => { Cfg.set-admin-start(v); } }
+                title: "Не чистить, пока ноутбук от батареи";
+                hint: "Очистка будит диск и процессор — от сети это незаметно, от батареи жалко заряда.";
+                Toggle { on: Cfg.battery; toggled(v) => { Cfg.battery = v; Cfg.changed(); } }
             }
         }
-    }
-    if Cfg.svc == 1: Section { text: "Служба — для всего компьютера"; }
-    if Cfg.svc == 1: Caption {
-        text: !Cfg.admin ? "Эти настройки может менять только администратор."
-            : "Служба чистит сама быстрой очисткой, даже когда никто не вошёл. Пока у кого-то открыта игра на весь экран, она ждёт.";
-    }
-    if Cfg.svc == 1 && Cfg.admin && !Cfg.elevated: Card {
-        Row {
-            title: "Менять настройки службы — только с правами администратора";
-            hint: "Так никакая программа не поменяет их без вашего ведома.";
-            Button { shield: true; text: "Перезапустить от имени администратора"; clicked => { Cfg.restart-admin(); } }
-        }
-    }
-    if Cfg.svc == 1 && Cfg.svc-cfg-loaded: Card {
-        VerticalLayout {
-            Row {
-                title: "Чистить, когда занято больше";
-                Choice { options: Cfg.svc-picks[0].options; selected: Cfg.svc-picks[0].index; enabled: Cfg.admin && Cfg.elevated; chosen(i) => { Cfg.svc-pick(0, i); } }
-            }
-            Sep {}
-            Row {
-                title: "Но не чаще, чем раз в";
-                indent: 34px;
-                Choice { options: Cfg.svc-picks[1].options; selected: Cfg.svc-picks[1].index; enabled: Cfg.admin && Cfg.elevated && Cfg.svc-picks[0].index != 0; chosen(i) => { Cfg.svc-pick(1, i); } }
-            }
-            Sep {}
-            Row {
-                title: "И по таймеру каждые";
-                Choice { options: Cfg.svc-picks[2].options; selected: Cfg.svc-picks[2].index; enabled: Cfg.admin && Cfg.elevated; chosen(i) => { Cfg.svc-pick(2, i); } }
-            }
-        }
-    }
-    if Cfg.svc-note != "": Caption { text: Cfg.svc-note; color: Theme.orange; }
-}
-
-component ServicePage inherits VerticalLayout {
-    spacing: 8px;
-    Caption {
-        text: "Служба работает от имени системы и чистит память всего компьютера: списки ожидания, кэш файлов, программы других пользователей. Без неё RustyRAM чистит только ваши программы.";
     }
     Card {
         VerticalLayout {
-            Row {
-                dotted: true;
-                dot: Theme.svc-color(Cfg.svc);
-                title: Cfg.svc == 1 ? "Служба работает" : Cfg.svc == 2 ? "Служба не установлена" : Cfg.svc == 3 ? "Служба устарела"
-                    : Cfg.svc == 4 ? "Служба не отвечает" : Cfg.svc == 5 ? "Подождите…" : Cfg.svc == 6 ? "Служба новее программы"
-                    : Cfg.svc == 7 ? "Служба остановлена" : "Проверяю службу…";
-                hint: Cfg.svc == 3 ? "Служба старше программы — обновите её вместе с программой. Понадобятся права администратора."
-                    : Cfg.svc == 7 ? "Она установлена, но не запущена: её остановили или она упала. Понадобятся права администратора."
-                    : Cfg.svc == 6 ? "Служба обновилась сама, а программа — нет. Обновите программу в разделе «О программе»." : Cfg.svc == 4 ? "Она установлена, но не ответила за 2 секунды. Попробуйте переустановить." : "";
-                HorizontalLayout {
-                    spacing: 8px;
-                    if Cfg.svc == 7: Button {
-                        shield: true;
-                        primary: true;
-                        text: "Запустить службу";
-                        clicked => { Cfg.start-service(); }
-                    }
-                    if Cfg.svc == 2 || Cfg.svc == 3 || Cfg.svc == 4: Button {
-                        shield: true;
-                        primary: Cfg.svc == 2;
-                        text: Cfg.svc == 2 ? "Установить службу" : Cfg.svc == 3 ? "Обновить службу" : "Переустановить";
-                        clicked => { Cfg.install(); }
-                    }
-                    if Cfg.svc == 1 || Cfg.svc == 3 || Cfg.svc == 4 || Cfg.svc == 7: Button { shield: true; text: "Удалить службу"; clicked => { Cfg.uninstall(); } }
-                }
-            }
+            CardHead { icon: Glyphs.memory; text: "Режим работы"; }
             Sep {}
-            Row {
+            VerticalLayout {
+                padding: 16px; spacing: 12px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    Segmented {
+                        label: "Кто чистит по этим правилам";
+                        options: ["Пока запущена программа", "Служба 24/7"];
+                        segment-width: 190px;
+                        controlled: true;
+                        enabled: Cfg.svc != 0 && Cfg.svc != 5;
+                        selected: root.service ? 1 : 0;
+                        changed(i) => { Cfg.set-mode(i == 1); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Rectangle {
+                        height: 28px; width: st.preferred-width + 36px; y: (parent.height - self.height) / 2;
+                        border-radius: 14px;
+                        background: Theme.svc-color(Cfg.svc).with-alpha(0.14);
+                        border-width: 1px; border-color: Theme.svc-color(Cfg.svc).with-alpha(0.4);
+                        Rectangle { x: 12px; width: 8px; height: 8px; border-radius: 4px; background: Theme.svc-color(Cfg.svc); }
+                        st := Text {
+                            x: 26px;
+                            text: Cfg.svc == 1 ? "Служба работает" : Cfg.svc == 2 ? "Служба не установлена" : Cfg.svc == 3 ? "Служба устарела"
+                                : Cfg.svc == 4 ? "Служба не отвечает" : Cfg.svc == 5 ? "Подождите…" : Cfg.svc == 6 ? "Служба новее программы"
+                                : Cfg.svc == 7 ? "Служба остановлена" : "Проверяю службу…";
+                            color: Theme.text; font-size: 12px; vertical-alignment: center;
+                        }
+                    }
+                }
+                Caption {
+                    text: root.service
+                        ? "Служба работает от имени системы для всех пользователей, даже до входа в Windows: чистит кэш Windows и программы всех пользователей. Программа сама в это время не чистит."
+                        : "Чистит сама программа, пока она запущена: ваши программы, а системные области — если она запущена с правами администратора.";
+                }
+                if Cfg.svc == 3 || Cfg.svc == 4 || Cfg.svc == 7: HorizontalLayout {
+                    spacing: 8px; alignment: start;
+                    if Cfg.svc == 7: Button { shield: true; primary: true; text: "Запустить службу"; clicked => { Cfg.start-service(); } }
+                    if Cfg.svc == 3 || Cfg.svc == 4: Button { shield: true; primary: true; text: Cfg.svc == 3 ? "Обновить службу" : "Переустановить"; clicked => { Cfg.install(); } }
+                }
+                if Cfg.svc == 6: Caption { text: "Служба обновилась сама, а программа — нет. Обновите программу: «Настройки» → «О программе»."; }
+            }
+            if Cfg.svc-dirty: Sep {}
+            if Cfg.svc-dirty: Row {
+                icon: Glyphs.refresh;
+                title: "Служба чистит по прежним правилам";
+                hint: "Правила выше поменялись. Отдать их службе можно только с правами администратора — одно окно UAC на все правки.";
+                Button { shield: true; primary: true; text: "Применить"; clicked => { Cfg.apply-service(); } }
+            }
+            if root.service: Sep {}
+            if root.service: Row {
                 icon: Glyphs.folder;
                 title: "Журнал службы";
                 hint: Cfg.svc-log;
@@ -679,13 +768,6 @@ component AboutPage inherits VerticalLayout {
                 if Cfg.update-ready == "": Button { text: Cfg.update-busy ? "Проверяю…" : "Проверить обновления"; enabled: !Cfg.update-busy; clicked => { Cfg.check-updates(); } }
                 if Cfg.update-ready != "": Button { primary: true; text: Cfg.update-busy ? "Скачиваю…" : "Обновить до " + Cfg.update-ready; enabled: !Cfg.update-busy; clicked => { Cfg.apply-update(); } }
             }
-            if Cfg.can-install: Sep {}
-            if Cfg.can-install: Row {
-                icon: Glyphs.shield;
-                title: "Установить в «Пуск»";
-                hint: "Поставить программу в Program Files и добавить в меню «Пуск». Понадобятся права администратора.";
-                Button { text: "Установить"; clicked => { Cfg.install-start(); } }
-            }
             Sep {}
             Row {
                 icon: Glyphs.info;
@@ -696,6 +778,77 @@ component AboutPage inherits VerticalLayout {
         }
     }
     Caption { text: "Идея — Mem Reduct (henrypp). Переписано с нуля на Rust. Лицензия MIT."; }
+}
+
+component GeneralPage inherits VerticalLayout {
+    spacing: 12px;
+    Card {
+        VerticalLayout {
+            Row {
+                icon: Glyphs.power;
+                title: "Запускать при входе в Windows";
+                Toggle { on: Cfg.autostart; toggled(v) => { Cfg.autostart = v; Cfg.changed(); } }
+            }
+            Sep {}
+            Row {
+                icon: Glyphs.info;
+                title: "Сообщать, сколько освобождено";
+                hint: "Уведомление Windows, когда окно RustyRAM закрыто.";
+                Toggle { on: Cfg.notify; toggled(v) => { Cfg.notify = v; Cfg.changed(); } }
+            }
+            if Cfg.admin-member: Sep {}
+            if Cfg.admin-member: Row {
+                icon: Glyphs.shield;
+                title: "Сразу с правами администратора, без окна UAC";
+                hint: "Один раз подтвердите в UAC, и дальше RustyRAM стартует с полными правами — через задачу планировщика Windows.";
+                Toggle { on: Cfg.admin-start; controlled: true; toggled(v) => { Cfg.set-admin-start(v); } }
+            }
+        }
+    }
+    if !Cfg.elevated && !(Cfg.svc == 1 && Cfg.admin): Card {
+        Row { icon: Glyphs.shield; title: "Работаю без прав администратора"; hint: "Доступны ваши программы. Системные области требуют подтверждения прав.";
+            Button { shield: true; text: "Запустить с правами"; clicked => { Cfg.restart-admin(); } }
+        }
+    }
+    if Cfg.can-install: Card {
+        Row {
+            icon: Glyphs.download;
+            title: "Установить в «Пуск»";
+            hint: "Поставить программу в Program Files и добавить в меню «Пуск». Понадобятся права администратора.";
+            Button { shield: true; text: "Установить"; clicked => { Cfg.install-start(); } }
+        }
+    }
+}
+
+component SettingsPage inherits VerticalLayout {
+    spacing: 14px;
+    HorizontalLayout {
+        alignment: start;
+        Segmented {
+            label: "Раздел настроек";
+            options: ["Общие", "Вид", "О программе"];
+            segment-width: 120px;
+            controlled: true;
+            selected: Cfg.settings-tab;
+            changed(i) => { Cfg.settings-tab = i; }
+        }
+    }
+    if Cfg.settings-tab == 0: GeneralPage {}
+    if Cfg.settings-tab == 1: AppearancePage {}
+    if Cfg.settings-tab == 2: AboutPage {}
+}
+
+// Эмблема в шапке меню: крупнее, с ледяным свечением. Пока идёт очистка — прищуривается,
+// когда памяти совсем мало (от 90 %) — светится розовым.
+component Mascot inherits Rectangle {
+    property <bool> alarm: Cfg.ram >= 0.9;
+    width: 48px; height: 48px;
+    border-radius: 12px;
+    background: Theme.dark ? #12283a : #e3eef5;
+    drop-shadow-blur: 14px;
+    drop-shadow-color: (alarm ? #eeadb3 : #cdf4ff).with-alpha(Theme.dark ? 0.55 : 0.9);
+    animate drop-shadow-color { duration: Theme.normal; }
+    Image { source: Cfg.busy ? Glyphs.mark-squint : Glyphs.mark; width: 40px; height: 40px; image-rendering: pixelated; }
 }
 
 export component SettingsWindow inherits Window {
@@ -712,10 +865,14 @@ export component SettingsWindow inherits Window {
     callback page-changed(int);
     // порядок меню; номер — страница (Section в settings_ui.rs)
     property <[{icon: image, text: string, page: int}]> nav: [
-        {icon: Glyphs.dashboard, text: "Обзор", page: 0}, {icon: Glyphs.processes, text: "Процессы", page: 1},
-        {icon: Glyphs.clean, text: "Очистка", page: 2}, {icon: Glyphs.auto, text: "Автоочистка", page: 3},
-        {icon: Glyphs.shield, text: "Служба", page: 4}, {icon: Glyphs.theme, text: "Оформление", page: 6},
-        {icon: Glyphs.info, text: "О программе", page: 5},
+        {icon: Glyphs.dashboard, text: "Обзор и Очистка", page: 0}, {icon: Glyphs.processes, text: "Процессы", page: 1},
+        {icon: Glyphs.auto, text: "Автоматизация", page: 2}, {icon: Glyphs.settings, text: "Настройки", page: 3},
+    ];
+    property <[{title: string, sub: string}]> heads: [
+        {title: "Обзор и Очистка", sub: "Память, очистка и её области"},
+        {title: "Процессы", sub: "Кто занимает память и кого не трогать"},
+        {title: "Автоматизация", sub: "Когда чистить самому и кто чистит"},
+        {title: "Настройки", sub: "Запуск, вид и версия"},
     ];
     HorizontalLayout {
         Rectangle {
@@ -726,34 +883,48 @@ export component SettingsWindow inherits Window {
                 padding: 12px;
                 spacing: 2px;
                 HorizontalLayout {
-                    padding: 8px; padding-bottom: 18px; spacing: 10px;
-                    Image { source: Glyphs.mark; width: 28px; height: 28px; image-rendering: pixelated; }
-                    Text { text: "RustyRAM"; color: Theme.text; font-family: Theme.display-font; font-size: 18px; font-weight: 700; vertical-alignment: center; }
+                    padding: 8px; padding-top: 10px; padding-bottom: 20px; spacing: 12px;
+                    Mascot {}
+                    VerticalLayout {
+                        alignment: center;
+                        Text { text: "RustyRAM"; color: Theme.text; font-family: Theme.display-font; font-size: 18px; font-weight: 700; }
+                        Text { text: "v" + Cfg.version; color: Theme.tertiary; font-size: 12px; }
+                    }
                 }
                 for n in root.nav: NavItem { icon: n.icon; text: n.text; selected: root.page == n.page;
                     clicked => { root.page = n.page; root.page-changed(n.page); } }
                 Rectangle { vertical-stretch: 1; }
-                Rectangle { height: 44px; border-radius: Theme.radius-control; border-width: 1px; border-color: Theme.card-stroke; background: Theme.card;
-                    HorizontalLayout { padding-left: 12px; spacing: 10px;
-                        Image { source: Glyphs.mark; width: 20px; height: 20px; y: (parent.height - self.height) / 2; image-rendering: pixelated; }
-                        Text { text: "RustyRAM " + Cfg.version; color: Theme.secondary; font-size: 12px; vertical-alignment: center; }
+                // состояние службы и журнал — вместо отдельного раздела
+                Rectangle {
+                    height: 40px; border-radius: Theme.radius-control; border-width: 1px; border-color: Theme.card-stroke; background: Theme.card;
+                    HorizontalLayout {
+                        padding-left: 12px; padding-right: 12px; spacing: 8px;
+                        VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.svc-color(Cfg.svc); } }
+                        Text {
+                            text: Cfg.svc == 1 ? "Служба работает" : Cfg.svc == 2 ? "Без службы" : Cfg.svc == 7 ? "Служба остановлена"
+                                : Cfg.svc == 3 ? "Служба устарела" : Cfg.svc == 0 || Cfg.svc == 5 ? "Проверяю…" : "Служба: ошибка";
+                            color: Theme.secondary; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1;
+                        }
+                        if Cfg.svc != 2: Link { text: "Журнал"; font-size: 12px; vertical-alignment: center; clicked => { Cfg.open-log(); } }
                     }
                 }
             }
         }
-        ScrollView {
+        sv := ScrollView {
             VerticalLayout {
+                // по ширине окна: всё, что шире, переносится, а не уезжает вбок
+                width: sv.visible-width;
                 padding: 24px; padding-top: 18px; spacing: 16px; alignment: start;
-                Text { text: root.page == 0 ? "Обзор" : root.page == 1 ? "Процессы" : root.page == 2 ? "Очистка"
-                    : root.page == 3 ? "Автоочистка" : root.page == 4 ? "Служба" : root.page == 6 ? "Оформление" : "О программе";
-                    color: Theme.text; font-family: Theme.display-font; font-size: Theme.title; font-weight: 600; }
+                HorizontalLayout {
+                    spacing: 14px;
+                    Text { text: root.heads[root.page].title; color: Theme.text; font-family: Theme.display-font; font-size: Theme.title; font-weight: 600; vertical-alignment: center; }
+                    Rectangle { width: 1px; height: 22px; y: (parent.height - self.height) / 2; background: Theme.separator; }
+                    Caption { text: root.heads[root.page].sub; vertical-alignment: center; horizontal-stretch: 1; font-size: 13px; }
+                }
                 if root.page == 0: OverviewPage {}
                 if root.page == 1: ProcessesPage {}
-                if root.page == 2: CleaningPage {}
-                if root.page == 3: AutoPage {}
-                if root.page == 4: ServicePage {}
-                if root.page == 5: AboutPage {}
-                if root.page == 6: AppearancePage {}
+                if root.page == 2: AutoPage {}
+                if root.page == 3: SettingsPage {}
             }
         }
     }

@@ -17,19 +17,19 @@ pub struct State {
     pub freed_total_mb: u64,
     /// Windows Server: пауза «идёт игра» не действует
     pub server_sku: bool,
-    pub cleaner: fn(Areas) -> Report,
+    pub cleaner: fn(Areas, &[String]) -> Report,
     pub log: fn(&str),
 }
 
 impl State {
-    pub fn new(cfg: ServiceConfig, cfg_path: PathBuf, server_sku: bool, cleaner: fn(Areas) -> Report, log: fn(&str)) -> State {
+    pub fn new(cfg: ServiceConfig, cfg_path: PathBuf, server_sku: bool, cleaner: fn(Areas, &[String]) -> Report, log: fn(&str)) -> State {
         State { sched: Scheduler::new(cfg.auto), cfg, cfg_path, last_clean_s: None, freed_total_mb: 0, server_sku, cleaner, log }
     }
 
     /// Очистить и запомнить итог (под замком — только для тестов; служба зовёт `clean_shared`).
     pub fn clean(&mut self, areas: Areas, now_s: u64, why: &str) -> Report {
         // свои процессы службы (SYSTEM) пользователю не интересны
-        let r = (self.cleaner)(Areas { own_ws: false, ..areas });
+        let r = (self.cleaner)(Areas { own_ws: false, ..areas }, &self.cfg.exclude);
         self.record(&r, now_s, why);
         r
     }
@@ -59,7 +59,7 @@ impl State {
                 if !self.server_sku { self.sched.pause_ping(now_s); }
                 Response::Ok
             }
-            Request::GetConfig => Response::Config { cfg: self.cfg },
+            Request::GetConfig => Response::Config { cfg: self.cfg.clone() },
             Request::SetConfig { cfg } => match cfg.save_to(&self.cfg_path) {
                 Ok(()) => {
                     self.cfg = ServiceConfig::load_from(&self.cfg_path);
@@ -74,8 +74,8 @@ impl State {
 
 /// Очистка без замка на всё время: глубокая идёт секунды, а Hello/Status других сессий ждать не должны.
 pub fn clean_shared(state: &Mutex<State>, areas: Areas, now_s: u64, why: &str) -> Report {
-    let cleaner = state.lock().unwrap().cleaner;
-    let r = cleaner(Areas { own_ws: false, ..areas });
+    let (cleaner, exclude) = { let st = state.lock().unwrap(); (st.cleaner, st.cfg.exclude.clone()) };
+    let r = cleaner(Areas { own_ws: false, ..areas }, &exclude);
     state.lock().unwrap().record(&r, now_s, why);
     r
 }
@@ -189,14 +189,14 @@ mod tests {
     const ELEVATED: Client = Client { admin: true, elevated: true };
 
     static CALLS: AtomicU32 = AtomicU32::new(0);
-    fn fake_clean(_: Areas) -> Report { CALLS.fetch_add(1, Ordering::SeqCst); Report { freed: 3 * 1024 * 1024, failed: vec![] } }
+    fn fake_clean(_: Areas, _: &[String]) -> Report { CALLS.fetch_add(1, Ordering::SeqCst); Report { freed: 3 * 1024 * 1024, failed: vec![] } }
     fn quiet(_: &str) {}
 
     fn st(dir: &tempfile::TempDir, server: bool) -> State {
         State::new(ServiceConfig::default(), dir.path().join("service.json"), server, fake_clean, quiet)
     }
 
-    fn slow_clean(_: Areas) -> Report { std::thread::sleep(Duration::from_millis(600)); Report { freed: 1024 * 1024, failed: vec![] } }
+    fn slow_clean(_: Areas, _: &[String]) -> Report { std::thread::sleep(Duration::from_millis(600)); Report { freed: 1024 * 1024, failed: vec![] } }
 
     /// Долгая очистка не держит состояние: Hello/Status других сессий отвечают сразу.
     #[test]
@@ -241,10 +241,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut s = st(&d, false);
         let cfg = ServiceConfig { areas: Areas::deep(), ..Default::default() };
-        assert!(matches!(s.respond(Request::SetConfig { cfg }, USER, 0), Response::Denied { .. }));
-        assert!(matches!(s.respond(Request::SetConfig { cfg }, ADMIN, 0), Response::Denied { .. }), "без UAC — нельзя");
-        assert_eq!(s.respond(Request::SetConfig { cfg }, ELEVATED, 0), Response::Ok);
-        assert_eq!(ServiceConfig::load_from(&d.path().join("service.json")), cfg);
+        assert!(matches!(s.respond(Request::SetConfig { cfg: cfg.clone() }, USER, 0), Response::Denied { .. }));
+        assert!(matches!(s.respond(Request::SetConfig { cfg: cfg.clone() }, ADMIN, 0), Response::Denied { .. }), "без UAC — нельзя");
+        assert_eq!(s.respond(Request::SetConfig { cfg: cfg.clone() }, ELEVATED, 0), Response::Ok);
+        assert_eq!(ServiceConfig::load_from(&d.path().join("service.json")), cfg.clone());
         assert_eq!(s.respond(Request::GetConfig, USER, 0), Response::Config { cfg });
     }
 

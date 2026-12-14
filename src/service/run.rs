@@ -73,7 +73,7 @@ fn work() {
     while !STOP.load(Ordering::Relaxed) {
         let now = now_s();
         let load = crate::mem::status().load_pct;
-        let due = { let mut st = state.lock().unwrap(); st.sched.due(now, load).map(|why| (why, st.cfg.areas.for_auto())) };
+        let due = { let mut st = state.lock().unwrap(); st.sched.due(now, load, crate::winsys::on_battery()).map(|why| (why, st.cfg.areas.for_auto())) };
         if let Some((why, areas)) = due {
             clean_shared(&state, areas, now, match why { crate::auto::Why::Threshold => "порог", crate::auto::Why::Timer => "таймер" });
         }
