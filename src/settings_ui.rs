@@ -426,6 +426,7 @@ pub fn refresh(app: &Shared) {
     let (line, area) = rustyram::history::graph_path(&a.hist.values(), a.hist.cap(), 308.0, 64.0);
     cfg.set_line(line.into());
     cfg.set_area(area.into());
+    cfg.set_times(ModelRc::new(VecModel::from(chart_times(winsys::local_minutes()))));
     if w.get_page() == Section::Processes as i32 {
         let (key, asc) = SORT.with(std::cell::Cell::get);
         let chip = CHIP.with(std::cell::Cell::get);
@@ -466,6 +467,14 @@ pub fn refresh(app: &Shared) {
         }
         cfg.set_procs(ModelRc::new(VecModel::from(items)));
     }
+}
+
+/// Подписи под графиком за час: час назад, −45, −30, −15 мин и сейчас — «14:50» … «15:50».
+pub fn chart_times(now_min: u32) -> Vec<slint::SharedString> {
+    (0..5).rev().map(|k| {
+        let m = (now_min + 24 * 60 - 15 * k) % (24 * 60);
+        format!("{:02}:{:02}", m / 60, m % 60).into()
+    }).collect()
 }
 
 /// Значок трея, как он будет выглядеть на тёмной и светлой панели задач (настоящие пиксели, 32 × 32).
@@ -658,6 +667,7 @@ mod tests {
             for i in 0..1800 { ring.push((60.0 + 15.0 * (i as f32 / 120.0).sin()) as u8); }
             let (line, area) = rustyram::history::graph_path(&ring.values(), 1800, 308.0, 64.0);
             c.set_line(line.into()); c.set_area(area.into());
+            c.set_times(ModelRc::new(VecModel::from(chart_times(15 * 60 + 50))));
             c.set_commit(0.45); c.set_commit_text("14,2 из 31,5 ГБ".into());
             c.set_cache_text("4,3 ГБ".into()); c.set_swap(0.28); c.set_swap_text("1,1 из 3,9 ГБ".into()); c.set_freed_text("2 345 МБ".into());
             c.set_procs(ModelRc::new(VecModel::from(vec![
@@ -708,6 +718,12 @@ mod tests {
         assert_eq!(processes(3), "3 процесса");
         assert_eq!(processes(11), "11 процессов");
         assert_eq!(processes(22), "22 процесса");
+    }
+
+    #[test]
+    fn chart_times_wrap_midnight() {
+        let t: Vec<String> = chart_times(20).iter().map(|s| s.to_string()).collect();
+        assert_eq!(t, ["23:20", "23:35", "23:50", "00:05", "00:20"]);
     }
 
     #[test]

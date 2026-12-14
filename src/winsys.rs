@@ -202,6 +202,17 @@ unsafe fn icon_rgba(icon: windows_sys::Win32::UI::WindowsAndMessaging::HICON) ->
     }
 }
 
+/// Местное время: минут с полуночи.
+pub fn local_minutes() -> u32 {
+    // SAFETY: структура на стеке
+    let t = unsafe {
+        let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = std::mem::zeroed();
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
+        t
+    };
+    t.wHour as u32 * 60 + t.wMinute as u32
+}
+
 /// Ноутбук сейчас от батареи (нет сети). Настольный или неизвестно — false.
 pub fn on_battery() -> bool {
     use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};

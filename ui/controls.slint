@@ -52,11 +52,15 @@ export component Icon inherits Text {
     vertical-alignment: center;
 }
 
+// Стеклянная карточка: полупрозрачная заливка, светлая кромка, мягкая тень.
 export component Card inherits Rectangle {
-    background: Theme.card;
-    border-radius: Theme.radius;
+    background: Theme.glass;
+    border-radius: Theme.radius + 2px;
     border-width: 1px;
     border-color: Theme.card-stroke;
+    drop-shadow-blur: 18px;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-color: Theme.card-shadow;
 }
 
 export component Link inherits Text {
@@ -296,7 +300,7 @@ export component Toggle inherits Rectangle {
     height: 20px;
     border-radius: 10px;
     // a disabled switch that is on is grey, not pale blue: pale blue read as "on and working"
-    background: on ? (enabled ? Theme.button : Theme.strong-stroke) : Theme.control;
+    background: on ? (enabled ? Theme.accent : Theme.strong-stroke) : Theme.control;
     border-width: on ? 0 : 1px;
     border-color: Theme.strong-stroke;
     animate background { duration: Theme.quick; }
@@ -308,7 +312,7 @@ export component Toggle inherits Rectangle {
         x: root.on ? root.width - self.width - 4px : 4px;
         y: (root.height - self.height) / 2;
         border-radius: self.height / 2;
-        background: root.on ? Theme.on-button : Theme.strong-stroke;
+        background: root.on ? Theme.on-accent : Theme.strong-stroke;
         animate x, width { duration: Theme.quick; easing: ease-out; }
     }
     area := TouchArea {
@@ -333,8 +337,9 @@ export component Bar inherits Rectangle {
         x: 0;
         width: parent.width * max(0, min(1, root.value));
         height: parent.height;
-        border-radius: 2px;
-        background: root.tint;
+        border-radius: parent.border-radius;
+        // обычная полоса — тем же переливом, что кольцо и шкала; свой цвет — как задан
+        background: root.tint == Theme.accent ? @linear-gradient(90deg, Theme.chip-from 0%, Theme.chip-to 100%) : root.tint;
         animate width { duration: Theme.normal; easing: ease-out; }
     }
 }
@@ -439,8 +444,8 @@ export component Button inherits Rectangle {
     accessible-action-default => { if enabled && !busy { clicked(); } }
     border-radius: Theme.radius-control;
     background: primary ? (area.pressed || busy ? Theme.button.darker(0.1) : area.has-hover ? Theme.button-hover : Theme.button) : area.pressed || busy ? Theme.subtle-pressed : area.has-hover ? Theme.subtle : Theme.control;
-    border-width: primary ? 0 : 1px;
-    border-color: Theme.control-stroke;
+    border-width: 1px;
+    border-color: primary ? Theme.button-edge : Theme.control-stroke;
     opacity: enabled || busy ? 1 : 0.45;
     animate background { duration: Theme.quick; }
     row := HorizontalLayout {

@@ -41,28 +41,21 @@ export component RamGauge inherits HorizontalLayout {
     spacing: 12px;
     accessible-role: progress-indicator;
     accessible-value: round(root.used * 100) + " %";
+    // полоса скруглена целиком (clip), внутри куски встык: программы, кэш, пусто — без нахлёста
     track := Rectangle {
-        height: 14px; y: (parent.height - self.height) / 2;
+        height: 10px; y: (parent.height - self.height) / 2;
         border-radius: self.height / 2;
         background: Theme.track;
         clip: true;
         Rectangle {
             x: track.width * root.used;
             width: track.width * max(0, min(root.cache, 1 - root.used));
-            background: Theme.accent.with-alpha(0.25);
-            clip: true;
-            Path {
-                width: 400px; height: parent.height; x: 0;
-                viewbox-width: 400; viewbox-height: 14; fit: fill;
-                commands: "M -14 14 L 0 0 M -6 14 L 8 0 M 2 14 L 16 0 M 10 14 L 24 0 M 18 14 L 32 0 M 26 14 L 40 0 M 34 14 L 48 0 M 42 14 L 56 0 M 50 14 L 64 0 M 58 14 L 72 0 M 66 14 L 80 0 M 74 14 L 88 0 M 82 14 L 96 0 M 90 14 L 104 0 M 98 14 L 112 0 M 106 14 L 120 0 M 114 14 L 128 0 M 122 14 L 136 0 M 130 14 L 144 0 M 138 14 L 152 0 M 146 14 L 160 0 M 154 14 L 168 0 M 162 14 L 176 0 M 170 14 L 184 0 M 178 14 L 192 0 M 186 14 L 200 0 M 194 14 L 208 0 M 202 14 L 216 0 M 210 14 L 224 0 M 218 14 L 232 0 M 226 14 L 240 0 M 234 14 L 248 0 M 242 14 L 256 0 M 250 14 L 264 0 M 258 14 L 272 0 M 266 14 L 280 0 M 274 14 L 288 0 M 282 14 L 296 0 M 290 14 L 304 0 M 298 14 L 312 0 M 306 14 L 320 0 M 314 14 L 328 0 M 322 14 L 336 0 M 330 14 L 344 0 M 338 14 L 352 0 M 346 14 L 360 0 M 354 14 L 368 0 M 362 14 L 376 0 M 370 14 L 384 0 M 378 14 L 392 0 M 386 14 L 400 0 M 394 14 L 408 0";
-                stroke: Theme.accent.with-alpha(0.7);
-                stroke-width: 1px;
-            }
+            background: Theme.chip-to.with-alpha(0.55);
+            animate x, width { duration: Theme.normal; easing: ease-out; }
         }
         Rectangle {
             x: 0; width: track.width * root.used;
-            border-radius: track.border-radius;
-            background: Theme.button;
+            background: @linear-gradient(90deg, Theme.chip-from 0%, Theme.chip-to.mix(Theme.chip-from, 0.6) 100%);
             animate width { duration: Theme.normal; easing: ease-out; }
         }
     }
@@ -75,46 +68,64 @@ export component RamGauge inherits HorizontalLayout {
     }
 }
 
+// Фон окна: глубокий градиент и два мягких пятна света — за ними «стекло» карточек.
+export component Backdrop inherits Rectangle {
+    background: Theme.backdrop-brush;
+    Rectangle {
+        x: parent.width * 0.45; y: -parent.height * 0.25;
+        width: parent.width * 0.8; height: parent.width * 0.8;
+        background: @radial-gradient(circle, Theme.glow.with-alpha(Theme.dark ? 0.42 : 0.55) 0%, Theme.glow.with-alpha(0) 70%);
+    }
+    Rectangle {
+        x: -parent.width * 0.25; y: parent.height * 0.45;
+        width: parent.width * 0.7; height: parent.width * 0.7;
+        background: @radial-gradient(circle, Theme.glow.with-alpha(Theme.dark ? 0.26 : 0.40) 0%, Theme.glow.with-alpha(0) 70%);
+    }
+}
+
 // Кольцо загрузки: дуга 270° с разрывом внизу, в середине — процент и подпись.
 export component RingGauge inherits Rectangle {
     in property <float> value;
     in property <string> detail;
-    in property <color> tint: Theme.button;
+    in property <color> tint: Theme.text;
     width: 150px;
     height: 150px;
     accessible-role: progress-indicator;
     accessible-value: round(root.value * 100) + " %";
     property <float> v: max(0, min(1, root.value));
-    property <float> c: 75;
-    property <float> rr: 64;
+    // в единицах viewbox 100 × 100: центр 50, радиус 45 — дуга целиком в рамке и не задевает подписи
+    property <float> rr: 45;
     property <angle> a0: 135deg;
     property <angle> a1: 135deg + 270deg * v;
     function arc(to: angle, large: bool) -> string {
-        "M " + (c + rr * cos(a0)) + " " + (c + rr * sin(a0)) + " A " + rr + " " + rr + " 0 " + (large ? "1" : "0") + " 1 "
-            + (c + rr * cos(to)) + " " + (c + rr * sin(to))
+        "M " + (50 + rr * cos(a0)) + " " + (50 + rr * sin(a0)) + " A " + rr + " " + rr + " 0 " + (large ? "1" : "0") + " 1 "
+            + (50 + rr * cos(to)) + " " + (50 + rr * sin(to))
     }
     Path {
         width: parent.width; height: parent.height;
-        viewbox-width: 150; viewbox-height: 150;
+        viewbox-width: 100; viewbox-height: 100;
         commands: arc(405deg, true);
-        stroke: Theme.track; stroke-width: 11px; stroke-line-cap: round;
+        stroke: Theme.track; stroke-width: 9px; stroke-line-cap: round;
     }
     if root.v > 0.005: Path {
         width: parent.width; height: parent.height;
-        viewbox-width: 150; viewbox-height: 150;
+        viewbox-width: 100; viewbox-height: 100;
         commands: arc(a1, root.v * 270 > 180);
-        stroke: @linear-gradient(90deg, Theme.chip-from 0%, Theme.chip-to 100%);
-        stroke-width: 11px; stroke-line-cap: round;
+        stroke: @linear-gradient(0deg, Theme.chip-from 0%, Theme.chip-to 100%);
+        stroke-width: 9px; stroke-line-cap: round;
     }
+    // подписи — в верхних двух третях: внизу разрыв дуги, туда текст не заходит
     VerticalLayout {
-        alignment: center;
+        x: 26px; width: parent.width - 52px;
+        y: 30px; height: parent.height - 62px;
+        alignment: center; spacing: 0px;
         HorizontalLayout {
             alignment: center;
             Text { text: round(root.v * 100); color: root.tint; font-family: Theme.display-font; font-size: 40px; font-weight: 600; }
-            Text { text: " %"; color: root.tint; font-size: 20px; font-weight: 600; vertical-alignment: bottom; }
+            Text { text: " %"; color: root.tint; font-size: 18px; font-weight: 600; vertical-alignment: bottom; }
         }
         Text { text: "Занято"; color: Theme.secondary; font-size: 12px; horizontal-alignment: center; }
-        Text { text: root.detail; color: Theme.tertiary; font-size: 11px; horizontal-alignment: center; }
+        Text { text: root.detail; color: Theme.tertiary; font-size: 11px; horizontal-alignment: center; overflow: elide; }
     }
 }
 
@@ -150,32 +161,47 @@ export component HourChart inherits Rectangle {
     in property <string> line;
     in property <string> area;
     in property <bool> scale; // подписи 100 / 50 / 0 % и линии сетки
+    in property <[string]> times; // подписи времени снизу (час назад … сейчас)
     property <length> left: scale ? 44px : 0px;
+    property <length> bottom: times.length > 0 ? 20px : 0px;
+    property <length> plot: root.height - bottom;
     clip: true;
     if root.scale: Rectangle {
         for t[i] in ["100 %", "50 %", "0 %"]: Rectangle {
-            y: (root.height - 1px) * i / 2;
+            y: (root.plot - 1px) * i / 2;
             height: 1px; x: root.left; width: root.width - root.left;
             background: Theme.separator;
         }
         for t[i] in ["100 %", "50 %", "0 %"]: Text {
             x: 0; width: root.left - 8px;
-            y: max(0px, min(root.height - 14px, (root.height - 1px) * i / 2 - 7px));
+            y: max(0px, min(root.plot - 14px, (root.plot - 1px) * i / 2 - 7px));
             text: t; color: Theme.tertiary; font-size: 11px; horizontal-alignment: right;
         }
     }
+    for t[i] in root.times: Rectangle {
+        x: root.left + (root.width - root.left - 1px) * i / max(1, root.times.length - 1);
+        width: 1px; height: root.plot; y: 0;
+        background: Theme.separator;
+    }
+    for t[i] in root.times: Text {
+        property <length> cx: root.left + (root.width - root.left) * i / max(1, root.times.length - 1);
+        x: max(root.left - 4px, min(root.width - 40px, self.cx - 20px)); width: 40px;
+        y: root.plot + 4px;
+        text: t; color: Theme.tertiary; font-size: 11px;
+        horizontal-alignment: i == 0 ? TextHorizontalAlignment.left : i == root.times.length - 1 ? TextHorizontalAlignment.right : TextHorizontalAlignment.center;
+    }
     Path {
-        x: root.left; width: root.width - root.left; height: root.height;
+        x: root.left; width: root.width - root.left; height: root.plot;
         viewbox-width: 308; viewbox-height: 64; fit: fill;
         commands: root.area;
-        fill: @linear-gradient(180deg, Theme.accent.with-alpha(0.38) 0%, Theme.accent.with-alpha(0.04) 100%);
+        fill: @linear-gradient(180deg, Theme.chip-to.with-alpha(0.40) 0%, Theme.chip-to.with-alpha(0.03) 100%);
         stroke-width: 0px;
     }
     Path {
-        x: root.left; width: root.width - root.left; height: root.height;
+        x: root.left; width: root.width - root.left; height: root.plot;
         viewbox-width: 308; viewbox-height: 64; fit: fill;
         commands: root.line;
-        stroke: Theme.accent;
+        stroke: Theme.chip-to;
         fill: transparent;
         stroke-width: 1.6px;
     }
@@ -223,11 +249,11 @@ component ThemeTile inherits Rectangle {
         padding: 10px; spacing: 8px;
         Rectangle {
             border-radius: 6px; clip: true;
-            background: root.kind == 2 ? #f3f7fa : #0c1822;
-            if root.kind == 0: Rectangle { x: parent.width / 2; width: parent.width / 2; background: #f3f7fa; }
-            Rectangle { x: 8px; y: 8px; width: 22px; height: parent.height - 16px; border-radius: 3px; background: root.kind == 2 ? #eaf1f6 : #12222e; }
-            Rectangle { x: 38px; y: 8px; width: parent.width - 46px; height: 12px; border-radius: 3px; background: #2d6588; }
-            Rectangle { x: 38px; y: 26px; width: (parent.width - 46px) * 0.6; height: 8px; border-radius: 3px; background: #6a92ab; }
+            background: root.kind == 2 ? #f1f5fa : #172431;
+            if root.kind == 0: Rectangle { x: parent.width / 2; width: parent.width / 2; background: #f1f5fa; }
+            Rectangle { x: 8px; y: 8px; width: 22px; height: parent.height - 16px; border-radius: 3px; background: root.kind == 2 ? #ffffff : #22344a; }
+            Rectangle { x: 38px; y: 8px; width: parent.width - 46px; height: 12px; border-radius: 3px; background: #2f7ab5; }
+            Rectangle { x: 38px; y: 26px; width: (parent.width - 46px) * 0.6; height: 8px; border-radius: 3px; background: #5fb0e8; }
         }
         Text { text: root.title; color: Theme.text; font-size: Theme.body; horizontal-alignment: center; }
     }
@@ -257,7 +283,7 @@ export component AppearancePage inherits VerticalLayout {
             Label { text: "Цвет акцента"; font-weight: 600; }
             HorizontalLayout {
                 spacing: 10px; alignment: start;
-                for v[i] in [{name: "Сталь", color: #6a92ab}, {name: "Лёд", color: #8fd3f0}, {name: "Глубина", color: #4f86d0}, {name: "Сумерки", color: #8f9bdc}]: Rectangle {
+                for v[i] in [{name: "Небо", color: #5fb0e8}, {name: "Лёд", color: #8fd3f0}, {name: "Глубина", color: #7aa8f0}, {name: "Сумерки", color: #a9b2f0}]: Rectangle {
                     width: 76px; height: 64px; border-radius: Theme.radius-control;
                     border-width: Theme.palette == i ? 2px : 1px;
                     border-color: Theme.palette == i ? Theme.accent : Theme.control-stroke;

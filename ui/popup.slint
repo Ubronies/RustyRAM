@@ -1,7 +1,7 @@
 // Поп-ап над треем, как у часов Windows: сколько памяти занято, шкала-планка, график за час,
 // кто её ест, состояние службы и одна большая кнопка «Очистить».
 import { Glyphs } from "glyphs.slint";
-import { GlyphTool, Glyph, AppIcon, RamGauge, GaugeLegend, HourChart } from "visuals.slint";
+import { GlyphTool, Glyph, AppIcon, RamGauge, GaugeLegend, HourChart, Backdrop } from "visuals.slint";
 import { Theme } from "theme.slint";
 import { Caption, Label, FeedbackText, Button, IconButton, Pill } from "controls.slint";
 
@@ -14,7 +14,7 @@ export component Popup inherits Window {
     no-frame: true;
     always-on-top: true;
     in property <bool> acrylic;
-    background: Theme.card;
+    background: Theme.backdrop;
     default-font-family: Theme.font;
     width: 392px;
     in property <length> fit-height: 600px;
@@ -50,6 +50,7 @@ export component Popup inherits Window {
             if e.text == Key.Escape { root.dismiss(); return accept; }
             reject
         }
+        Backdrop { width: parent.width; height: parent.height; }
 
         viewport := Flickable {
         content-width: self.width;

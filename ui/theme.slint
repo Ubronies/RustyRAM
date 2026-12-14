@@ -15,32 +15,41 @@ export global Theme {
     out property <bool> animated: motion && system-motion;
     callback appearance-changed();
 
-    // поверхности: ровный фон, карточки без теней — только цвет и тонкая линия
-    out property <color> backdrop: dark ? #0c1822 : #f3f7fa;
-    out property <color> sidebar: dark ? #0f1d28 : #eaf1f6;
-    out property <color> card: dark ? #12222e : #ffffff;
-    out property <color> card-stroke: dark ? #20384a : #d8e4ec;
-    out property <color> card-shadow: transparent;
-    out property <color> control: dark ? #172b39 : #ffffff; // кнопки, списки
-    out property <color> control-stroke: dark ? #2a4558 : #c5d5e1;
-    out property <color> subtle: dark ? #ffffff0d : #2d65880d; // наведение
-    out property <color> subtle-pressed: dark ? #ffffff17 : #2d658818;
-    out property <color> track: dark ? #ffffff1c : #2d65881f;
-    out property <color> strong-stroke: dark ? #8fa6b8 : #6b8597; // ободки переключателей
-    out property <color> separator: dark ? #1c3142 : #e3ebf1;
-    out property <color> selected: accent.with-alpha(dark ? 0.16 : 0.12); // выбранный пункт меню
+    // поверхности — «стекло»: глубокий синий фон с мягким свечением (Backdrop в visuals.slint),
+    // карточки полупрозрачные со светлой кромкой. card — сплошной цвет того же тона для всплывающего.
+    // палитра — с макетов владельца: синевато-графитовый фон, светло-голубой акцент, стекло со светлой кромкой
+    out property <color> backdrop: dark ? #172431 : #f1f5fa;
+    out property <brush> backdrop-brush: dark ? @linear-gradient(155deg, #22344a 0%, #182636 45%, #131f2b 100%)
+        : @linear-gradient(155deg, #f7fafd 0%, #edf3f9 55%, #e6eef7 100%);
+    out property <color> glow: dark ? #4f93c8 : #b9dbf7; // пятна света за стеклом
+    out property <color> sidebar: dark ? #0e182266 : #ffffff80;
+    out property <brush> glass: dark ? @linear-gradient(180deg, #ffffff17 0%, #ffffff0a 100%)
+        : @linear-gradient(180deg, #fffffff2 0%, #ffffffd9 100%);
+    out property <color> solid: dark ? #1d2d3c : #ffffff; // непрозрачное: выпадающие списки, меню трея
+    out property <color> card: solid;
+    out property <color> card-stroke: dark ? #ffffff21 : #dde6ef;
+    out property <color> card-shadow: dark ? #0000004d : #1f6fd01a;
+    out property <color> control: dark ? #ffffff12 : #ffffff; // кнопки, списки
+    out property <color> control-stroke: dark ? #ffffff2b : #cfdbe7;
+    out property <color> subtle: dark ? #ffffff0f : #1f6fd00d; // наведение
+    out property <color> subtle-pressed: dark ? #ffffff1a : #1f6fd01a;
+    out property <color> track: dark ? #ffffff1f : #1f6fd01c;
+    out property <color> strong-stroke: dark ? #93a6b6 : #7a8ea0; // ободки переключателей
+    out property <color> separator: dark ? #ffffff17 : #e3eaf1;
+    out property <color> selected: dark ? #ffffff17 : accent.with-alpha(0.13); // выбранный пункт меню
 
     // текст
-    out property <color> text: dark ? #ffffff : #12283a;
-    out property <color> secondary: dark ? #9fb6c6 : #557085;
-    out property <color> tertiary: dark ? #7f97a9 : #5f7a8c; // не ниже 4,5:1 на карточке и фоне
+    out property <color> text: dark ? #ffffff : #14202b;
+    out property <color> secondary: dark ? #b2c2d0 : #4d6273;
+    out property <color> tertiary: dark ? #8fa3b4 : #5d7183; // не ниже 4,5:1 на карточке и фоне
 
-    // акцент — заливки, шкала, график, переключатели; button — главные кнопки (белый текст)
-    out property <color> accent: palette == 1 ? (dark ? #8fd3f0 : #1f7fb0) : palette == 2 ? (dark ? #6f9fe0 : #2b5fa8) : palette == 3 ? (dark ? #a3aee6 : #4a5ba8) : (dark ? #6a92ab : #2d6588);
+    // акцент — переключатели, полосы, график, выбранное; button — главные кнопки (белый текст)
+    out property <color> accent: palette == 1 ? (dark ? #8fd3f0 : #1b8fc4) : palette == 2 ? (dark ? #7aa8f0 : #2b5fd0) : palette == 3 ? (dark ? #a9b2f0 : #5560c8) : (dark ? #5fb0e8 : #1f78dc);
     out property <color> accent-hover: dark ? accent.brighter(0.12) : accent.darker(0.12);
-    out property <color> on-accent: dark ? #0c1822 : #ffffff;
-    out property <color> button: palette == 1 ? #23709a : palette == 2 ? #2b5fa8 : palette == 3 ? #4a5ba8 : #2d6588;
-    out property <color> button-hover: button.brighter(0.15);
+    out property <color> on-accent: dark ? #14202b : #ffffff;
+    out property <color> button: palette == 1 ? (dark ? #2a86b8 : #1b8fc4) : palette == 2 ? (dark ? #3a6fc8 : #2b5fd0) : palette == 3 ? (dark ? #5a63b8 : #5560c8) : (dark ? #2f7ab5 : #1f78dc);
+    out property <color> button-hover: button.brighter(0.12);
+    out property <color> button-edge: dark ? accent.with-alpha(0.55) : button.darker(0.1); // светлая кромка главной кнопки
     out property <color> on-button: #ffffff;
 
     // состояния: «хорошо» — цвет глаз, предупреждение — язык, опасность — розово-красный
@@ -52,15 +61,15 @@ export global Theme {
     in property <image> shield;
     // огонёк службы: голубой — работает, розовый — не установлена или устарела, красный — остановлена
     public pure function svc-color(s: int) -> color {
-        s == 1 ? (dark ? #4cc38a : #1f9d5c) : s == 4 || s == 7 ? red : s == 0 || s == 5 ? tertiary : orange
+        s == 1 ? (dark ? #45c483 : #1f9d5c) : s == 4 || s == 7 ? red : s == 0 || s == 5 ? tertiary : orange
     }
     out property <color> skeleton: dark ? #ffffff17 : #00000012;
     out property <color> thumb: #ffffff;
 
     // шкала-планка: заполненные чипы — от пасти к бронепластинам, кэш — бледный, свободные — контур
-    out property <color> chip-from: dark ? #2d6588 : #2d6588;
-    out property <color> chip-to: accent;
-    out property <color> chip-empty: dark ? #0f1d28 : #eef3f7;
+    out property <color> chip-from: dark ? accent.darker(0.25) : button;
+    out property <color> chip-to: dark ? accent.brighter(0.35) : accent.brighter(0.45);
+    out property <color> chip-empty: dark ? #ffffff10 : #eef3f7;
 
     // шрифт Windows 11 и значки Segoe Fluent; на Windows 10 их нет — Segoe UI и Segoe MDL2 Assets
     in property <bool> win10;
