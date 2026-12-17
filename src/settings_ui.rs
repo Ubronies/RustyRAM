@@ -1,4 +1,4 @@
-//! Окно настроек: «Обзор и очистка», «Процессы», «Автоматизация», «Настройки» (Общие, Вид, О программе).
+//! Окно настроек: «Память», «Программы», «Автоочистка», «Настройки» (Общие, Вид, О программе).
 //! Всё применяется сразу. Правила автоочистки одни на программу и службу.
 //! Окно живёт, только пока открыто: закрыли — уничтожаем и отдаём память системе, как поп-ап.
 use crate::app::{self, Shared};
@@ -25,6 +25,9 @@ const AREAS: [(&str, &str, &str, i32); 6] = [
     ("own_ws", "Ваши программы", "Выгрузить из ОЗУ всё, чем ваши программы сейчас не пользуются. Свёрнутые программы при возврате на миг подтормаживают. Работает без прав администратора.", 1),
     ("all_ws", "Все программы", "То же для всех программ и служб компьютера сразу. Потом подтормаживает всё, что открыто.", 2),
 ];
+
+/// Ширина карты памяти к высоте в окне: 976 × 320.
+const MAP_ASPECT: f32 = 3.05;
 
 /// Выпадающие списки автоочистки: порог (%), пауза между очистками (мин), таймер (мин); 0 — «выкл».
 pub(crate) const THRESHOLDS: &[u32] = &[0, 60, 70, 75, 80, 85, 90, 95];
@@ -96,7 +99,7 @@ pub struct Row { pub key: &'static str, pub checked: bool, pub locked: bool, pub
 /// Свои программы чистятся всегда; остальное — только через службу и только администратором.
 pub fn area_rows(mut areas: Areas, service_ok: bool, admin: bool) -> Vec<Row> {
     AREAS.iter().map(|(key, ..)| {
-        let hint = if *key == "own_ws" { "" } else if !service_ok { "Нужна служба — установите её в разделе «Служба»" } else if !admin { "Только для администратора" } else { "" };
+        let hint = if *key == "own_ws" { "" } else if !service_ok { "Нужна служба — установите её в разделе «Автоочистка»" } else if !admin { "Только для администратора" } else { "" };
         Row { key, checked: *slot(&mut areas, key) && hint.is_empty(), locked: !hint.is_empty(), hint }
     }).collect()
 }
@@ -407,10 +410,8 @@ pub fn refresh(app: &Shared) {
     let share = |a: u64, b: u64| if b == 0 { 0.0 } else { a as f32 / b as f32 };
     cfg.set_ram(share(st.used(), st.total));
     cfg.set_ram_text(format!("{} из {} ГБ", trayicon::gb(st.used()), trayicon::gb(st.total)).into());
-    cfg.set_commit(share(st.commit, st.commit_limit));
     cfg.set_commit_text(format!("{} из {} ГБ", trayicon::gb(st.commit), trayicon::gb(st.commit_limit)).into());
     cfg.set_cache_text(format!("{} ГБ", trayicon::gb(st.cache)).into());
-    cfg.set_swap(share(st.swap, st.swap_total));
     cfg.set_swap_text(if st.swap_total == 0 { "выключен".into() } else { format!("{} из {} ГБ", trayicon::gb(st.swap), trayicon::gb(st.swap_total)).into() });
     let mb = a.settings.freed_total_mb;
     cfg.set_freed_text(if mb >= 10 * 1024 { format!("{} ГБ", mb / 1024) } else { format!("{mb} МБ") }.into());
@@ -418,11 +419,9 @@ pub fn refresh(app: &Shared) {
     let (freed, ago) = a.last_clean_text();
     cfg.set_last_freed(freed.into());
     cfg.set_last_ago(ago.into());
-    let (cache, used, cached, free) = crate::popup::gauge(&st);
-    cfg.set_cache(cache);
-    cfg.set_used_gb(used.into());
-    cfg.set_cache_gb(cached.into());
-    cfg.set_free_gb(free.into());
+    if w.get_page() == Section::Overview as i32 {
+        cfg.set_map(crate::map::update(cfg.get_map(), &procs::groups(&procs::own()), &st, MAP_ASPECT, 14, Some(&a)));
+    }
     let (line, area) = rustyram::history::graph_path(&a.hist.values(), a.hist.cap(), 308.0, 64.0);
     cfg.set_line(line.into());
     cfg.set_area(area.into());
@@ -432,7 +431,6 @@ pub fn refresh(app: &Shared) {
         let chip = CHIP.with(std::cell::Cell::get);
         let windows = if chip == 3 { procs::window_pids() } else { Default::default() };
         let list = FILTER.with(|f| proc_list(&procs::own(), &f.borrow(), chip, key, asc, &windows));
-        let top = list.iter().map(|g| g.ws).max().unwrap_or(0).max(1);
         let in_ram: u64 = list.iter().map(|g| g.ws).sum();
         let n: usize = list.iter().map(|g| g.procs.len()).sum();
         cfg.set_proc_sort(key);
@@ -440,27 +438,26 @@ pub fn refresh(app: &Shared) {
         cfg.set_chip(chip);
         cfg.set_proc_footer(format!("Программ: {}, {}, в ОЗУ у них {}", list.len(), processes(n), crate::popup::fmt_size(in_ram)).into());
         let open = OPEN.with(|o| o.borrow().clone());
-        let name = |n: &str| n.strip_suffix(".exe").or(n.strip_suffix(".EXE")).unwrap_or(n).to_string();
         let mut items: Vec<ProcItem> = vec![];
         for g in list {
             let first = g.procs[0].pid;
             let (badge, badge_ok) = a.badge(first);
             let expanded = g.procs.len() > 1 && open.contains(&g.key);
             items.push(ProcItem {
-                pid: first as i32, key: g.key.as_str().into(), name: name(&g.name).into(), count: g.procs.len() as i32, child: false, expanded,
+                pid: first as i32, key: g.key.as_str().into(), name: crate::map::short(&g.name).into(), count: g.procs.len() as i32, child: false, expanded,
                 excluded: a.settings.exclude.contains(&g.key),
                 leak: g.procs.iter().any(|p| a.leaks.contains(&p.pid)),
                 mb: crate::popup::fmt_size(g.private).into(), ws: crate::popup::fmt_size(g.ws).into(), swap: crate::popup::fmt_size(g.swapped()).into(),
-                badge: badge.into(), badge_ok, icon: crate::popup::proc_icon(&g.path), share: g.ws as f32 / top as f32,
+                badge: badge.into(), badge_ok, icon: crate::popup::proc_icon(&g.path),
             });
             if expanded {
                 for p in &g.procs {
                     let (badge, badge_ok) = a.badge(p.pid);
                     items.push(ProcItem {
-                        pid: p.pid as i32, key: g.key.as_str().into(), name: format!("{}, PID {}", g.name, p.pid).into(), count: 1, child: true, expanded: false,
+                        pid: p.pid as i32, key: g.key.as_str().into(), name: format!("{}, PID {}", crate::map::short(&g.name), p.pid).into(), count: 1, child: true, expanded: false,
                         excluded: false, leak: a.leaks.contains(&p.pid),
                         mb: crate::popup::fmt_size(p.private).into(), ws: crate::popup::fmt_size(p.ws).into(), swap: crate::popup::fmt_size(p.swapped()).into(),
-                        badge: badge.into(), badge_ok, icon: Default::default(), share: p.ws as f32 / top as f32,
+                        badge: badge.into(), badge_ok, icon: Default::default(),
                     });
                 }
             }
@@ -660,20 +657,19 @@ mod tests {
             w.window().set_size(slint::PhysicalSize::new(1040, 740));
             let c = w.global::<Cfg>();
             c.set_version("0.1.0".into());
-            c.set_ram(0.63); c.set_ram_text("10,1 из 16 ГБ".into());
-            c.set_cache(0.12); c.set_used_gb("10,1 ГБ".into()); c.set_cache_gb("1,9 ГБ".into()); c.set_free_gb("4 ГБ".into());
+            c.set_ram(0.63); c.set_ram_text("10,1 из 16 ГБ".into()); c.set_map(crate::map::sample(MAP_ASPECT, 14));
             c.set_proc_footer("Программ: 2, 13 процессов, в ОЗУ у них 1,2 ГБ".into());
             let mut ring = rustyram::history::Ring::new(1800);
             for i in 0..1800 { ring.push((60.0 + 15.0 * (i as f32 / 120.0).sin()) as u8); }
             let (line, area) = rustyram::history::graph_path(&ring.values(), 1800, 308.0, 64.0);
             c.set_line(line.into()); c.set_area(area.into());
             c.set_times(ModelRc::new(VecModel::from(chart_times(15 * 60 + 50))));
-            c.set_commit(0.45); c.set_commit_text("14,2 из 31,5 ГБ".into());
-            c.set_cache_text("4,3 ГБ".into()); c.set_swap(0.28); c.set_swap_text("1,1 из 3,9 ГБ".into()); c.set_freed_text("2 345 МБ".into());
+            c.set_commit_text("14,2 из 31,5 ГБ".into());
+            c.set_cache_text("4,3 ГБ".into()); c.set_swap_text("1,1 из 3,9 ГБ".into()); c.set_freed_text("2 345 МБ".into());
             c.set_procs(ModelRc::new(VecModel::from(vec![
-                ProcItem { pid: 1, key: "firefox.exe".into(), name: "firefox".into(), count: 12, child: false, expanded: true, excluded: false, mb: "2,3 ГБ".into(), ws: "1,1 ГБ".into(), swap: "1,2 ГБ".into(), leak: true, badge: "".into(), badge_ok: true, icon: crate::popup::proc_icon(&(std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into()) + r"\explorer.exe")), share: 1.0 },
-                ProcItem { pid: 1, key: "firefox.exe".into(), name: "firefox, PID 1".into(), count: 1, child: true, expanded: false, excluded: false, mb: "1,4 ГБ".into(), ws: "700 МБ".into(), swap: "700 МБ".into(), leak: false, badge: "".into(), badge_ok: true, icon: Default::default(), share: 0.6 },
-                ProcItem { pid: 2, key: "telegram.exe".into(), name: "Telegram".into(), count: 1, child: false, expanded: false, excluded: true, mb: "812 МБ".into(), ws: "96 МБ".into(), swap: "716 МБ".into(), leak: false, badge: "−640 МБ".into(), badge_ok: true, icon: Default::default(), share: 0.1 },
+                ProcItem { pid: 1, key: "firefox.exe".into(), name: "firefox".into(), count: 12, child: false, expanded: true, excluded: false, mb: "2,3 ГБ".into(), ws: "1,1 ГБ".into(), swap: "1,2 ГБ".into(), leak: true, badge: "".into(), badge_ok: true, icon: crate::popup::proc_icon(&(std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into()) + r"\explorer.exe")) },
+                ProcItem { pid: 1, key: "firefox.exe".into(), name: "firefox, PID 1".into(), count: 1, child: true, expanded: false, excluded: false, mb: "1,4 ГБ".into(), ws: "700 МБ".into(), swap: "700 МБ".into(), leak: false, badge: "".into(), badge_ok: true, icon: Default::default() },
+                ProcItem { pid: 2, key: "telegram.exe".into(), name: "Telegram".into(), count: 1, child: false, expanded: false, excluded: true, mb: "812 МБ".into(), ws: "96 МБ".into(), swap: "716 МБ".into(), leak: false, badge: "−640 МБ".into(), badge_ok: true, icon: Default::default() },
             ])));
             c.set_areas(area_model(Areas { all_ws: true, ..Areas::deep() }, true, true));
             c.set_picks(picks(Auto::default()));
@@ -685,16 +681,29 @@ mod tests {
             c.set_estimate("~1,8 ГБ".into()); c.set_freed_text("2 345 МБ".into()); c.set_threshold(85); c.set_battery(true);
             tray_previews(&w, rustyram::settings::Appearance::default());
             w.show().unwrap();
-            // страницы 0–3; «Обзор» ещё раз с раскрытыми областями, «Настройки» — по вкладкам
-            for (shot, page, tab, open) in [(0, 0, 0, false), (1, 1, 0, false), (2, 2, 0, false), (3, 3, 0, false), (4, 3, 1, false), (5, 3, 2, false), (6, 0, 0, true)] {
+            // страницы 0–3 (первая — целиком по высоте), «Настройки» — по вкладкам; 6 и 7 — маленький экран
+            for (shot, page, tab, (sw, sh)) in [(0, 0, 0, (1040, 1300)), (1, 1, 0, (1040, 740)), (2, 2, 0, (1040, 800)), (3, 3, 0, (1040, 740)), (4, 3, 1, (1040, 740)), (5, 3, 2, (1040, 740)), (6, 0, 0, (640, 480)), (7, 2, 0, (640, 900)), (8, 0, 0, (1040, 740))] {
+                w.window().set_size(slint::PhysicalSize::new(sw, sh));
+                w.set_fit_width(sw as f32);
+                w.set_fit_height(sh as f32);
                 w.set_page(page);
                 c.set_settings_tab(tab);
-                c.set_areas_open(open);
                 let page = shot;
-                let px = crate::test_ui::render(1040, 740);
+                if shot == 8 {
+                    // щелчок по самому большому куску карты: он выбран, под картой — его действия
+                    let before = crate::test_ui::render(sw, sh);
+                    let position = slint::LogicalPosition::new(100.0, 260.0);
+                    w.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+                    w.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button: slint::platform::PointerEventButton::Left });
+                    w.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button: slint::platform::PointerEventButton::Left });
+                    let after = crate::test_ui::render(sw, sh);
+                    let row = |px: &[[u8; 4]]| px[478 * sw as usize..500 * sw as usize].to_vec();
+                    assert_ne!(row(&before), row(&after), "щелчок по карте ничего не показал");
+                }
+                let px = crate::test_ui::render(sw, sh);
                 let bg = px[10];
                 assert!(px.iter().filter(|p| **p != bg).count() > 5000, "страница {page} почти пустая");
-                crate::test_ui::save_bmp(&format!("{}/target/settings-{page}-{}.bmp", env!("CARGO_MANIFEST_DIR"), if dark { "dark" } else { "light" }), 1040, 740, &px);
+                crate::test_ui::save_bmp(&format!("{}/target/settings-{page}-{}.bmp", env!("CARGO_MANIFEST_DIR"), if dark { "dark" } else { "light" }), sw, sh, &px);
             }
         }
     }

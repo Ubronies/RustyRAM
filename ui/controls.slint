@@ -95,7 +95,7 @@ export component Segmented inherits Rectangle {
 
     width: segment-width * options.length + 6px;
     height: 32px;
-    border-radius: Theme.radius-control + 2px;
+    border-radius: Theme.radius-control;
     background: Theme.control;
     border-width: 1px;
     border-color: Theme.control-stroke;
@@ -106,10 +106,8 @@ export component Segmented inherits Rectangle {
         width: root.segment-width;
         height: root.height - 6px;
         border-radius: Theme.radius-control;
-        // как в Windows: выбранное — нейтральная заливка и короткая метка акцентом, а не сплошной цвет
         background: Theme.track;
         animate x { duration: Theme.normal; easing: cubic-bezier(0, 0, 0, 1); }
-        Rectangle { width: 16px; height: 3px; x: (parent.width - 16px) / 2; y: parent.height - 3px; border-radius: 1.5px; background: Theme.accent; }
     }
 
     for option[i] in root.options: Rectangle {
@@ -795,7 +793,7 @@ export component ComboBox inherits Rectangle {
             for option[i] in root.options: Rectangle {
                 height: 30px;
                 border-radius: Theme.radius-control;
-                background: i == root.selected ? Theme.selected : item.has-hover ? Theme.subtle : transparent;
+                background: i == root.selected ? Theme.track : item.has-hover ? Theme.subtle : transparent;
                 Rectangle {
                     x: 0;
                     width: 3px;

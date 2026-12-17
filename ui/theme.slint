@@ -1,4 +1,4 @@
-// Тема — Fluent, как у «Параметров» Windows 10/11: цвета WinUI 2 (тёмная и светлая), один синий акцент.
+// Тема — плата памяти: синий текстолит, белая маркировка. Светлая — та же плата чертежом на бумаге.
 // Компоненты не берут цвет напрямую — только отсюда.
 
 export global Theme {
@@ -14,44 +14,52 @@ export global Theme {
     out property <bool> animated: motion && system-motion;
     callback appearance-changed();
 
-    // поверхности: фон окна как под Mica, карточки — слой поверх него
-    out property <color> backdrop: dark ? #202020 : #f3f3f3;
-    out property <color> sidebar: transparent;
-    out property <color> solid: dark ? #2c2c2c : #f9f9f9; // непрозрачное: выпадающие списки
-    out property <color> card: dark ? #ffffff0d : #ffffffb3;
-    out property <color> card-stroke: dark ? #0000001a : #0000000f;
-    out property <color> control: dark ? #ffffff0f : #ffffffb3; // кнопки, списки
-    out property <color> control-stroke: dark ? #ffffff18 : #00000018;
-    out property <color> subtle: dark ? #ffffff0f : #00000009; // наведение
-    out property <color> subtle-pressed: dark ? #ffffff0a : #00000006;
-    out property <color> track: dark ? #ffffff1f : #0000001a;
-    out property <color> strong-stroke: dark ? #ffffff8b : #0000009b; // ободки переключателей
-    out property <color> separator: dark ? #ffffff15 : #0000000f;
-    out property <color> selected: dark ? #ffffff0f : #0000000a; // выбранный пункт меню
+    // поверхности: текстолит; карточек нет, части страницы разделяет тонкая линия
+    out property <color> backdrop: dark ? #16265c : #edf1fb;
+    out property <color> solid: dark ? #213578 : #ffffff; // непрозрачное: выпадающие списки
+    out property <color> card: solid;
+    out property <color> card-stroke: control-stroke;
+    out property <color> control: dark ? #ffffff14 : #ffffff; // кнопки, списки
+    out property <color> control-stroke: dark ? #ffffff33 : #b4c1e6;
+    out property <color> subtle: dark ? #ffffff24 : #dde5f8; // наведение
+    out property <color> subtle-pressed: dark ? #ffffff30 : #cdd8f4;
+    out property <color> track: dark ? #ffffff2b : #cfd9f2;
+    out property <color> strong-stroke: dark ? #a9b8ea : #5a6b9e; // ободки переключателей
+    out property <color> separator: dark ? #ffffff26 : #c8d2ec;
 
     // текст
-    out property <color> text: dark ? #ffffff : #000000e4;
-    out property <color> secondary: dark ? #ffffffc5 : #0000009e;
-    out property <color> tertiary: dark ? #ffffff8f : #0000008f; // не ниже 4,5:1 на карточке и фоне
+    out property <color> text: dark ? #ffffff : #13235a;
+    out property <color> secondary: dark ? #c6d0f2 : #43548a;
+    out property <color> tertiary: dark ? #a3b1e0 : #596999; // не ниже 4,5:1 на фоне
 
-    // акцент Windows: в тёмной теме светлый с чёрным текстом, в светлой — синий с белым
-    out property <color> accent: dark ? #60cdff : #005fb8;
-    out property <color> accent-hover: accent.with-alpha(0.9);
-    out property <color> on-accent: dark ? #000000 : #ffffff;
-    out property <color> button: accent;
-    out property <color> button-hover: accent-hover;
-    out property <color> on-button: on-accent;
+    // акцент — переключатели, график, метки; главная кнопка — белая на плате, чернильная на бумаге
+    out property <color> accent: dark ? #9db8ff : #2f55dc;
+    out property <color> accent-hover: dark ? #bccfff : #2444b8;
+    out property <color> on-accent: dark ? #16265c : #ffffff;
+    out property <color> button: dark ? #ffffff : #16265c;
+    out property <color> button-hover: dark ? #dfe7ff : #24387c;
+    out property <color> on-button: dark ? #16265c : #ffffff;
 
-    // состояния — системные цвета Windows
-    out property <color> green: dark ? #6ccb5f : #0f7b0f;
-    out property <color> orange: dark ? #fce100 : #9d5d00;
-    out property <color> red: dark ? #ff99a4 : #c42b1c;
+    // карта памяти: программы ярче всего, Windows и кэш отступают, свободное — сама плата
+    out property <color> map-app: dark ? #4468ec : #2f55dc;
+    out property <color> map-app-small: dark ? #3653bd : #4567dd;
+    out property <color> map-windows: dark ? #2b4090 : #b3c2ee;
+    out property <color> map-cache: dark ? #20326f : #d5def6;
+
+    // состояния
+    out property <color> green: dark ? #86e5b5 : #12704a;
+    out property <color> orange: dark ? #ffe07a : #6b5400;
+    out property <color> red: dark ? #ffa3b3 : #bd1f3d;
     out property <color> yellow: orange;
     // щит UAC из Windows (ставит Rust); пусто — рисуем знак шрифтом
     in property <image> shield;
     // огонёк службы: зелёный — работает, серый — не установлена, жёлтый — устарела, красный — остановлена
     public pure function svc-color(s: int) -> color {
         s == 1 ? green : s == 4 || s == 7 ? red : s == 0 || s == 5 || s == 2 ? tertiary : orange
+    }
+    public pure function svc-text(s: int) -> string {
+        s == 1 ? "Служба работает" : s == 2 ? "Служба не установлена" : s == 3 ? "Служба устарела" : s == 4 ? "Служба не отвечает"
+            : s == 5 ? "Подождите…" : s == 6 ? "Служба новее программы" : s == 7 ? "Служба остановлена" : "Проверка службы…"
     }
     out property <color> skeleton: dark ? #ffffff17 : #00000012;
     out property <color> thumb: #ffffff;
@@ -60,7 +68,8 @@ export global Theme {
     // шрифт Windows 11 и значки Segoe Fluent; на Windows 10 их нет — Segoe UI и Segoe MDL2 Assets
     in property <bool> win10;
     out property <string> font: win10 ? "Segoe UI" : "Segoe UI Variable Text";
-    out property <string> display-font: win10 ? "Segoe UI" : "Segoe UI Variable Display";
+// Bahnschrift — DIN, шрифт маркировок; есть в Windows 10 и 11, с кириллицей. Заголовки, числа, подписи карты
+    out property <string> display-font: "Bahnschrift";
     out property <string> icons: win10 ? "Segoe MDL2 Assets" : "Segoe Fluent Icons";
     out property <length> title: 24px;
     out property <length> display: 20px;
@@ -69,9 +78,9 @@ export global Theme {
     out property <length> caption: 12px;
     out property <length> stat: 26px;
 
-    // форма как в WinUI: карточки 8, кнопки и поля 4
-    out property <length> radius: 8px;
-    out property <length> radius-control: 4px;
+    // форма: почти прямые углы, как у чипов и у пиксельной эмблемы
+    out property <length> radius: 3px;
+    out property <length> radius-control: 3px;
     out property <length> pad: 16px;
     out property <length> gap: 12px;
 

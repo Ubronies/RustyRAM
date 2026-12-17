@@ -5,6 +5,7 @@ slint::include_modules!();
 
 mod app;
 mod install;
+mod map;
 mod popup;
 mod settings_ui;
 mod tray;

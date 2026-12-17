@@ -2,15 +2,16 @@
 //! а программа отдаёт память окна системе (смешно было бы чистильщику памяти её держать).
 use crate::app::{self, Shared};
 use crate::{Popup, ProcRow, Theme};
-use rustyram::{history, mem, procs, trayicon, winsys};
+use rustyram::{mem, procs, trayicon, winsys};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 /// Размер окна в логических пикселях — как в popup.slint.
+/// Ширина карты памяти к высоте в окошке: 356 × 256.
+const MAP_ASPECT: f32 = 1.39;
 const SIZE: (f32, f32) = (392.0, 628.0);
 /// Размер графика — как в popup.slint (ширина окна минус поля).
-const GRAPH: (f32, f32) = (308.0, 64.0);
 const MB: u64 = 1024 * 1024;
 
 thread_local! {
@@ -196,14 +197,6 @@ pub fn ago(secs: u64) -> String {
     }
 }
 
-/// Шкала-планка: (доля кэша, «Программы», «Кэш», «Свободно»). Кэш — та часть доступной памяти,
-/// что держит Windows (список ожидания); свободно — остальное.
-pub fn gauge(st: &mem::Status) -> (f32, String, String, String) {
-    let cache = st.cache.min(st.avail);
-    let share = if st.total == 0 { 0.0 } else { cache as f32 / st.total as f32 };
-    (share, fmt_size(st.used()), fmt_size(cache), fmt_size(st.avail - cache))
-}
-
 /// Значок программы по пути к exe; каждый достаём из Windows один раз за запуск.
 pub fn proc_icon(path: &str) -> slint::Image {
     thread_local! { static CACHE: RefCell<std::collections::HashMap<String, slint::Image>> = RefCell::default(); }
@@ -225,21 +218,14 @@ pub fn refresh(app: &Shared) {
     let st = mem::status();
     let a = app.borrow();
     crate::appearance::apply(w.global::<Theme>(), a.settings.appearance);
-    w.set_pct(st.load_pct as i32);
     w.set_used(format!("{} из {} ГБ", trayicon::gb(st.used()), trayicon::gb(st.total)).into());
     w.set_level(match trayicon::level(st.load_pct, a.settings.warn_pct, a.settings.danger_pct) {
         trayicon::Level::Normal => 0, trayicon::Level::Warn => 1, trayicon::Level::Danger => 2,
     });
-    let (cache, used, cached, free) = gauge(&st);
-    w.set_cache(cache);
-    w.set_used_gb(used.into());
-    w.set_cache_gb(cached.into());
-    w.set_free_gb(free.into());
-    let (line, area) = history::graph_path(&a.hist.values(), a.hist.cap(), GRAPH.0, GRAPH.1);
-    w.set_line(line.into());
-    w.set_area(area.into());
+    let own = procs::own();
+    w.set_map(crate::map::update(w.get_map(), &procs::groups(&own), &st, MAP_ASPECT, 8, Some(&a)));
     // порядок — по выделенной памяти (поджатие её не меняет, строка не прыгает), число — сколько сейчас в ОЗУ
-    let rows: Vec<ProcRow> = procs::top(&procs::own(), 4).into_iter().map(|p| {
+    let rows: Vec<ProcRow> = procs::top(&own, 4).into_iter().map(|p| {
         let (badge, badge_ok) = a.badge(p.pid);
         ProcRow { pid: p.pid as i32, name: p.name.strip_suffix(".exe").unwrap_or(&p.name).into(), mb: fmt_size(p.ws).into(), badge: badge.into(), badge_ok,
             leak: a.leaks.contains(&p.pid), icon: proc_icon(&p.path) }
@@ -352,23 +338,14 @@ mod tests {
             w.window().set_size(slint::PhysicalSize::new(392, 628));
             w.set_freed("2,4\u{a0}ГБ".into());
             w.set_freed_ago("только что".into());
-            w.set_pct(83);
-            w.set_used("13,3 из 16 ГБ".into());
+            w.set_used("10,1 из 16 ГБ".into());
             w.set_level(1);
-            let mut ring = history::Ring::new(1800);
-            for i in 0..1200 { ring.push((60.0 + 20.0 * (i as f32 / 90.0).sin()) as u8); }
-            let (line, area) = history::graph_path(&ring.values(), 1800, GRAPH.0, GRAPH.1);
-            w.set_line(line.into());
-            w.set_area(area.into());
+            w.set_map(crate::map::sample(MAP_ASPECT, 8));
             let explorer = std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into()) + r"\explorer.exe";
             let rows: Vec<ProcRow> = [("firefox", 2345), ("Telegram", 812), ("Code", 640), ("очень-длинное-имя-программы-с-хвостом", 88)]
                 .iter().enumerate().map(|(i, (n, mb))| ProcRow { pid: i as i32, name: (*n).into(), mb: fmt_size(mb * MB).into(),
                     badge: if i == 1 { "−640\u{a0}МБ".into() } else { "".into() }, badge_ok: true, leak: i == 0,
                     icon: if i < 2 { proc_icon(&explorer) } else { Default::default() } }).collect();
-            w.set_cache(0.06);
-            w.set_used_gb("13,3\u{a0}ГБ".into());
-            w.set_cache_gb("1\u{a0}ГБ".into());
-            w.set_free_gb("1,7\u{a0}ГБ".into());
             w.set_procs(ModelRc::new(VecModel::from(rows)));
             w.global::<Theme>().set_shield(shield());
             w.set_svc(if dark { 7 } else { 2 });
@@ -380,15 +357,6 @@ mod tests {
             assert!(px.iter().filter(|p| **p != bg).count() > 5000, "почти пусто");
             crate::test_ui::save_bmp(&format!("{}/target/popup-{}.bmp", env!("CARGO_MANIFEST_DIR"), if dark { "dark" } else { "light" }), 392, 628, &px);
         }
-    }
-
-    #[test]
-    fn gauge_splits_memory() {
-        const G: u64 = 1024 * MB;
-        let st = mem::Status { total: 16 * G, avail: 6 * G, cache: 9 * G, ..Default::default() };
-        let (share, used, cache, free) = gauge(&st);
-        assert_eq!((used.as_str(), cache.as_str(), free.as_str()), ("10\u{a0}ГБ", "6\u{a0}ГБ", "0\u{a0}МБ"), "кэш не больше доступного");
-        assert!((share - 6.0 / 16.0).abs() < 1e-6);
     }
 
     #[test]
