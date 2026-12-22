@@ -25,24 +25,3 @@ fn animations_enabled() -> bool {
             || on != 0
     }
 }
-pub(crate) fn fit(w: &crate::SettingsWindow) {
-    use slint::ComponentHandle;
-    use windows_sys::Win32::Graphics::Gdi::*;
-    // SAFETY: query this window's monitor work area. No system settings are changed.
-    unsafe {
-        let h = crate::popup::hwnd_of(w.window());
-        let monitor = MonitorFromWindow(h as _, MONITOR_DEFAULTTONEAREST);
-        let mut info: MONITORINFO = std::mem::zeroed();
-        info.cbSize = size_of::<MONITORINFO>() as u32;
-        if GetMonitorInfoW(monitor, &mut info) != 0 {
-            let scale = w.window().scale_factor();
-            let width =
-                ((info.rcWork.right - info.rcWork.left - 40) as f32 / scale).clamp(600., 1040.);
-            let height =
-                ((info.rcWork.bottom - info.rcWork.top - 64) as f32 / scale).clamp(400., 740.);
-            w.set_fit_width(width);
-            w.set_fit_height(height);
-            w.window().set_size(slint::LogicalSize::new(width, height));
-        }
-    }
-}

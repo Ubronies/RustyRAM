@@ -5,11 +5,11 @@ slint::include_modules!();
 
 mod app;
 mod install;
-mod map;
-mod popup;
-mod settings_ui;
-mod tray;
 mod appearance;
+mod frame;
+mod menu;
+mod tray;
+mod window;
 #[cfg(test)]
 mod test_ui;
 

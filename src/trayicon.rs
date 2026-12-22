@@ -38,47 +38,37 @@ pub fn place(icon: RECT, work: RECT, size: (i32, i32)) -> (i32, i32) {
     (x.min(work.right - w - GAP).max(work.left + GAP), y.min(work.bottom - h - GAP).max(work.top + GAP))
 }
 
-/// Эмблема — пиксельная планка памяти, 16 × 11 клеток: O — контур, S — бронепластины, D — пасть,
-/// W — чешуя, I — глаза дракона. Этот же рисунок читает scripts/make_ico.py для значка программы.
-pub const MARK: [&str; 11] = [
-    "OOOOOOOOOOOOOOOO",
-    "OSISSSSSSSSSSSSO",
-    "OSWWWSSSSSWWWSSO",
-    "OSWWWDSSSSWWWDSO",
-    ".OWWWDSSSSWWWDO.",
-    "OSWWWDSSSSWWWDSO",
-    "OSSDDDSSSSSDDDSO",
-    "OSSSSSSSSSSSSSSO",
-    "OOOOOOOOOOOOOOOO",
-    ".OIIIIO..OIIIIO.",
-    ".OOOOOO..OOOOOO.",
+/// Часть эмблемы в сетке 16 × 16: x, y, ширина, высота, радиус угла, цвет.
+type Part = (f32, f32, f32, f32, f32, u32);
+
+/// Эмблема — белая планка памяти с глазами на синей плашке; размеры целые, чтобы в трее (16 px) не размывалась.
+/// Этот же рисунок читает scripts/make_ico.py для окна и значка программы.
+pub const MARK: [Part; 6] = [
+    (0.0, 0.0, 16.0, 16.0, 3.4, 0x0078d7), // плашка
+    (2.0, 4.0, 12.0, 6.0, 1.1, 0xf3f3f3), // планка
+    (4.0, 6.0, 2.0, 2.0, 0.4, 0x005a9e), // глаза
+    (10.0, 6.0, 2.0, 2.0, 0.4, 0x005a9e),
+    (3.0, 11.0, 4.0, 1.0, 0.3, 0xb3d7f3), // контакты
+    (9.0, 11.0, 4.0, 1.0, 0.3, 0xb3d7f3),
 ];
-/// Искорка над правым углом — эмблема сразу после очистки.
-pub const SPARK: [&str; 3] = [
-    "..............S.",
-    ".............SIS",
-    "..............S.",
+/// Искорка над планкой — эмблема сразу после очистки; планка при этом на клетку ниже.
+pub const SPARK: [Part; 2] = [
+    (12.0, 1.0, 1.0, 3.0, 0.3, 0xf3f3f3),
+    (11.0, 2.0, 3.0, 1.0, 0.3, 0xf3f3f3),
 ];
 
-fn cell_rgb(c: u8) -> Option<u32> {
-    match c {
-        b'O' => Some(0x12283a),
-        b'S' => Some(0x6a92ab),
-        b'D' => Some(0x2d6588),
-        b'W' => Some(0xffffff),
-        b'I' => Some(0xcdf4ff),
-        _ => None,
-    }
+/// Части эмблемы снизу вверх: плашка первой.
+fn mark_parts(spark: bool) -> Vec<Part> {
+    if !spark { return MARK.to_vec(); }
+    let lower = MARK[1..].iter().map(|&(x, y, w, h, r, c)| (x, y + 1.0, w, h, r, c));
+    MARK[..1].iter().copied().chain(lower).chain(SPARK).collect()
 }
 
-/// Эмблема в квадрате 16 × 16 клеток: снизу два ряда воздуха, с искоркой — по одному сверху и снизу.
-pub fn mark_grid(spark: bool) -> Vec<&'static str> {
-    const EMPTY: &str = "................";
-    let mut g = vec![EMPTY; if spark { 1 } else { 3 }];
-    if spark { g.extend(SPARK); }
-    g.extend(MARK);
-    g.resize(16, EMPTY);
-    g
+/// Точка внутри скруглённого прямоугольника.
+fn inside((x, y, w, h, r, _): Part, fx: f32, fy: f32) -> bool {
+    if fx < x || fx > x + w || fy < y || fy > y + h { return false; }
+    let (cx, cy) = (fx.clamp(x + r, x + w - r), fy.clamp(y + r, y + h - r));
+    (fx - cx).powi(2) + (fy - cy).powi(2) <= r * r
 }
 
 /// Как выглядит значок в трее.
@@ -103,22 +93,20 @@ pub fn pixels(pct: u8, level: Level, size_px: i32, light_taskbar: bool, look: Lo
     if look.logo { mark_pixels(size_px, look.spark) } else { digit_pixels(pct, level, size_px, light_taskbar, look.frame) }
 }
 
-/// Эмблема в `s` пикселей: клетка на клетку при кратном размере, иначе — среднее по 4 × 4 подвыборкам.
+/// Эмблема в `s` пикселей: каждый — среднее по 4 × 4 подвыборкам.
 pub fn mark_pixels(size_px: i32, spark: bool) -> Vec<u32> {
     let s = size_px.max(8) as usize;
-    let g = mark_grid(spark);
+    let parts = mark_parts(spark);
+    let at = |n: usize, i: usize| (n as f32 + (i as f32 + 0.5) / 4.0) * 16.0 / s as f32;
     let mut px = vec![0u32; s * s];
     for y in 0..s {
         for x in 0..s {
             let (mut a, mut rgb) = (0.0f32, [0.0f32; 3]);
             for j in 0..4 {
                 for i in 0..4 {
-                    let cx = ((x * 4 + i) * 16 / (s * 4)).min(15);
-                    let cy = ((y * 4 + j) * 16 / (s * 4)).min(15);
-                    if let Some(c) = cell_rgb(g[cy].as_bytes()[cx]) {
-                        a += 1.0;
-                        for (k, v) in rgb.iter_mut().enumerate() { *v += ((c >> (16 - 8 * k)) & 0xff) as f32; }
-                    }
+                    let Some(p) = parts.iter().rev().find(|p| inside(**p, at(x, i), at(y, j))) else { continue };
+                    a += 1.0;
+                    for (k, v) in rgb.iter_mut().enumerate() { *v += ((p.5 >> (16 - 8 * k)) & 0xff) as f32; }
                 }
             }
             if a > 0.0 {
@@ -139,7 +127,7 @@ fn digit_pixels(pct: u8, level: Level, size_px: i32, light_taskbar: bool, frame:
     let (plate, ink, ring) = match level {
         Level::Warn => (Some(0xfce100), NAVY, false),
         Level::Danger => (Some(0xc42b1c), 0xffffff, false),
-        Level::Normal if frame == 2 => (Some(0x0078d4), 0xffffff, false),
+        Level::Normal if frame == 2 => (Some(MARK[0].5), 0xffffff, false),
         Level::Normal => (None, if light_taskbar { NAVY } else { 0xffffff }, frame == 1),
     };
     let room = if plate.is_some() || ring { s as i32 - 2 * t as i32 - 1 } else { s as i32 + 1 };
@@ -321,16 +309,16 @@ mod tests {
     }
 
     #[test]
-    fn mark_is_crisp_16_by_16() {
-        for spark in [false, true] {
-            let g = mark_grid(spark);
-            assert_eq!(g.len(), 16);
-            assert!(g.iter().all(|r| r.len() == 16 && r.bytes().all(|c| c == b'.' || cell_rgb(c).is_some())), "{g:?}");
-        }
+    fn mark_is_crisp_at_16() {
         let px = mark_pixels(16, false);
-        assert_eq!(px[0], 0, "угол прозрачный");
-        assert_eq!(px[3 * 16], 0xff12283a, "клетка на пиксель: контур без размытия");
-        assert_eq!(mark_pixels(32, true)[2 * 32 + 28], 0xff6a92ab, "искорка на 32 px");
+        let at = |x: usize, y: usize| px[y * 16 + x];
+        assert_eq!(at(0, 0) >> 24, 0, "угол прозрачный");
+        assert_eq!(at(8, 1), 0xff0078d7, "плашка");
+        assert_eq!(at(8, 4), 0xfff3f3f3, "край планки без размытия");
+        assert_eq!((at(4, 6), at(11, 7)), (0xff005a9e, 0xff005a9e), "глаза без размытия");
+        assert_eq!((at(3, 11), at(12, 11), at(7, 11)), (0xffb3d7f3, 0xffb3d7f3, 0xff0078d7), "контакты с зазором");
+        let px = mark_pixels(32, true);
+        assert_eq!((px[3 * 32 + 25], px[8 * 32 + 25]), (0xfff3f3f3, 0xff0078d7), "искорка отдельно от планки");
     }
 
     #[test]

@@ -1,49 +1,40 @@
-"""Эмблема RustyRAM — пиксельная планка памяти в цветах дракона Rusty.
+"""Эмблема RustyRAM — белая планка памяти с глазами на синей плашке.
 Рисунок берём из src/trayicon.rs (MARK, SPARK), чтобы значок в трее и значок программы не разошлись.
 → ui/assets/mark.svg, mark-spark.svg, mark-squint.svg (прищур, пока идёт очистка), icon.svg, icon.ico и target/icon-preview.png."""
 import re
 from pathlib import Path
-from PIL import Image
+from PIL import Image, ImageDraw
 
 root = Path(__file__).resolve().parent.parent
 src = (root / "src" / "trayicon.rs").read_text(encoding="utf-8")
-rows = lambda name: re.findall(r'"([.OSDWI]{16})"', re.search(rf"const {name}: \[&str; \d+\] = \[(.*?)\];", src, re.S).group(1))
-MARK, SPARK = rows("MARK"), rows("SPARK")
-COLORS = {"O": "#12283a", "S": "#6a92ab", "D": "#2d6588", "W": "#ffffff", "I": "#cdf4ff"}
-EMPTY = "." * 16
 
-def grid(spark):  # как mark_grid в trayicon.rs
-    g = [EMPTY] * (1 if spark else 3) + (SPARK if spark else []) + MARK
-    return g + [EMPTY] * (16 - len(g))
+def parts(name):  # (x, y, ширина, высота, радиус, цвет)
+    body = re.search(rf"const {name}: \[Part; (\d+)\] = \[(.*?)\];", src, re.S)
+    found = [(*map(float, p[:5]), "#" + p[5]) for p in re.findall(r"\(([\d.]+), ([\d.]+), ([\d.]+), ([\d.]+), ([\d.]+), 0x([0-9a-f]{6})\)", body[2])]
+    assert len(found) == int(body[1]), name
+    return found
 
-def svg(g):
-    cells = [f'<rect x="{x}" y="{y}" width="1" height="1" fill="{COLORS[c]}"/>'
-             for y, r in enumerate(g) for x, c in enumerate(r) if c in COLORS]
-    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">\n  '
-            + "\n  ".join(cells) + "\n</svg>\n")
+MARK, SPARK = parts("MARK"), parts("SPARK")
+EYES = MARK[2:4]
+spark = MARK[:1] + [(x, y + 1, w, h, r, c) for x, y, w, h, r, c in MARK[1:]] + SPARK  # как mark_parts в trayicon.rs
+squint = [(x, y + 1, w, h / 2, r, c) if (x, y, w, h, r, c) in EYES else (x, y, w, h, r, c) for x, y, w, h, r, c in MARK]
 
-def png(g):
-    im = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
-    for y, r in enumerate(g):
-        for x, c in enumerate(r):
-            if c in COLORS:
-                im.putpixel((x, y), tuple(int(COLORS[c][i:i + 2], 16) for i in (1, 3, 5)) + (255,))
-    return im
+def svg(ps):
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">\n'
+            + "".join(f'  <rect x="{x:g}" y="{y:g}" width="{w:g}" height="{h:g}" rx="{r:g}" fill="{c}"/>\n' for x, y, w, h, r, c in ps) + "</svg>\n")
 
-def squint(g):  # глаза — одна полоска: строка 4 эмблемы остаётся, строки 2, 3 и 5 без белого
-    top = g.index(MARK[0])
-    return [r.replace("W", "S") if i - top in (2, 3, 5) else r for i, r in enumerate(g)]
+def png(n):  # рисуем в 8 раз крупнее и усредняем: края гладкие
+    im = Image.new("RGBA", (n * 8, n * 8), MARK[0][5] + "00")
+    d, k = ImageDraw.Draw(im), n * 8 / 16
+    for x, y, w, h, r, c in MARK:
+        d.rounded_rectangle((round(x * k), round(y * k), round((x + w) * k) - 1, round((y + h) * k) - 1), r * k, c)
+    return im.resize((n, n), Image.BOX)
 
 out = root / "ui" / "assets"
-(out / "mark.svg").write_text(svg(grid(False)), encoding="utf-8")
-(out / "mark-spark.svg").write_text(svg(grid(True)), encoding="utf-8")
-(out / "mark-squint.svg").write_text(svg(squint(grid(False))), encoding="utf-8")
-(out / "icon.svg").write_text(svg(grid(False)), encoding="utf-8")
-small = png(grid(False))
-big = {n: small.resize((n, n), Image.NEAREST) for n in (16, 32, 48, 256)}
-big[24] = big[48].resize((24, 24), Image.BOX)  # 24 не кратно 16: усредняем, чем рвать клетки
-frames = [big[n] for n in (256, 48, 32, 24, 16)]
+for name, ps in {"mark": MARK, "mark-spark": spark, "mark-squint": squint, "icon": MARK}.items():
+    (out / f"{name}.svg").write_text(svg(ps), encoding="utf-8")
+frames = [png(n) for n in (256, 48, 32, 24, 20, 16)]
 frames[0].save(out / "icon.ico", format="ICO", sizes=[f.size for f in frames], append_images=frames[1:])
 (root / "target").mkdir(exist_ok=True)
-big[256].save(root / "target" / "icon-preview.png")
+frames[0].save(root / "target" / "icon-preview.png")
 print("ok")

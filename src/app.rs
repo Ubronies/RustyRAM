@@ -1,5 +1,5 @@
 //! Программа в трее: значок с процентом, очистка по кнопке, автоочистка без службы.
-use crate::popup;
+use crate::frame;
 use crate::tray::{self, TrayCmd};
 use rustyram::ipc::{Request, Response};
 use rustyram::settings::{Areas, Settings};
@@ -10,7 +10,8 @@ use rustyram::auto::Scheduler;
 use rustyram::service::server::now_s;
 use rustyram::{fullscreen, hotkey};
 use crate::install;
-use crate::settings_ui::{self, Section};
+use crate::window;
+use crate::Page;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 use rustyram::{applog, clean, mem, trayicon};
@@ -110,7 +111,7 @@ pub fn toggle_admin_start(app: &Shared, on: bool) {
 fn admin_start_done(app: &Shared, on: bool, ok: bool) {
     if ok { app.borrow_mut().settings.admin_start = on; }
     // не вышло — переключатель вернётся как был
-    settings_ui::save_and_fill(app);
+    window::save_and_fill(app);
 }
 
 /// Спросить самим (через UAC) обновить службу: она устарела, и от этой версии ещё не отказывались.
@@ -146,7 +147,7 @@ pub struct App {
     pub hist: Ring,
     last_icon: Option<(u8, trayicon::Level, bool, trayicon::Look)>,
     pub busy: bool,
-    /// утечки: сэмпл своих процессов раз в минуту; помеченные pid — для «Процессов»
+    /// утечки: сэмпл своих процессов раз в минуту; помеченные pid — для списка программ
     leak: Tracker,
     pub leaks: HashSet<u32>,
     started: Instant,
@@ -157,7 +158,7 @@ pub struct App {
     svc_up: bool,
     last_pause_sent: Option<u64>,
     was_fullscreen: bool,
-    /// после «Поджать»: pid → (отметка, удалось, когда) — видно в обоих окнах несколько секунд
+    /// после «Поджать»: pid → (отметка, удалось, когда) — видно в окне несколько секунд
     pub trimmed: HashMap<u32, (String, bool, Instant)>,
     /// последняя очистка: (освобождено байт, когда)
     pub last_clean: Option<(u64, Instant)>,
@@ -167,10 +168,14 @@ pub struct App {
 const BADGE_S: u64 = 8;
 
 impl App {
+    fn new(settings: Settings) -> Self {
+        Self { settings, hist: Ring::new(1800), last_icon: None, busy: false, leak: Tracker::new(), leaks: HashSet::new(), started: Instant::now(), ticks: 0, sched: Scheduler::new(Default::default()), svc_up: false, last_pause_sent: None, was_fullscreen: false, trimmed: HashMap::new(), last_clean: None }
+    }
+
     /// Настройки автоочистки поменялись — планировщику и подменю трея.
     pub fn apply_auto(&mut self) {
         self.sched.set_config(self.settings.auto);
-        tray::set_threshold(settings_ui::current(self.settings.auto, 0));
+        tray::set_threshold(window::current(self.settings.auto, 0));
     }
 
     /// Отметка у строки процесса, пока свежая: (текст, удалось).
@@ -183,20 +188,19 @@ impl App {
 
     /// Итог последней очистки для окон: («2,4 ГБ», «5 мин назад»); не было — пусто.
     pub fn last_clean_text(&self) -> (String, String) {
-        self.last_clean.map_or_else(Default::default, |(b, at)| (popup::fmt_size(b), popup::ago(at.elapsed().as_secs())))
+        self.last_clean.map_or_else(Default::default, |(b, at)| (frame::fmt_size(b), frame::ago(at.elapsed().as_secs())))
     }
 }
 
 /// «Поджать» у строки: поджать, запомнить итог и показать его в окнах.
 pub fn trim(app: &Shared, pid: u32) {
-    let (text, ok) = popup::trim_badge(clean::trim_pid(pid));
+    let (text, ok) = frame::trim_badge(clean::trim_pid(pid));
     applog::log(&format!("поджать {pid}: {text}"));
     app.borrow_mut().trimmed.insert(pid, (text, ok, Instant::now()));
-    popup::refresh(app);
-    settings_ui::refresh(app);
+    window::refresh(app);
     // отметка гаснет сама
     let a = Rc::downgrade(app);
-    slint::Timer::single_shot(Duration::from_secs(BADGE_S), move || if let Some(a) = a.upgrade() { popup::refresh(&a); settings_ui::refresh(&a); });
+    slint::Timer::single_shot(Duration::from_secs(BADGE_S), move || if let Some(a) = a.upgrade() { window::refresh(&a); });
 }
 
 /// Зарегистрировать горячую клавишу из настроек; ошибка — строкой для окна настроек.
@@ -212,6 +216,15 @@ pub fn apply_hotkey(app: &Shared) -> String {
 
 pub type Shared = Rc<RefCell<App>>;
 
+/// Программа для проверки окон на живом экране: настройки по умолчанию, без трея и таймеров.
+#[cfg(test)]
+pub fn test_app() -> Shared {
+    let app: Shared = Rc::new(RefCell::new(App::new(Settings::default())));
+    for i in 0..900 { app.borrow_mut().hist.push(60 + (i / 60 % 15) as u8); }
+    APP.with(|s| *s.borrow_mut() = Some(app.clone()));
+    app
+}
+
 pub fn run(open_settings: bool, after: bool) {
     let elevated = rustyram::winsys::is_elevated();
     // «без UAC»: обычный запуск просит планировщик запустить нас с правами и выходит (если тот не смог — работаем как есть)
@@ -220,9 +233,9 @@ pub fn run(open_settings: bool, after: bool) {
     if !tray::single() { return; }
     let open_settings = open_settings || (after && std::fs::remove_file(reopen_marker()).is_ok());
     // окна маленькие и живут недолго: рисуем видеокартой, нет OpenGL — программно
-    let sel = || slint::BackendSelector::new().with_winit_window_attributes_hook(popup::window_attributes);
+    let sel = || slint::BackendSelector::new().with_winit_window_attributes_hook(frame::window_attributes);
     if sel().renderer_name("femtovg".into()).select().is_err() { let _ = sel().renderer_name("software".into()).select(); }
-    let app: Shared = Rc::new(RefCell::new(App { settings: Settings::load(), hist: Ring::new(1800), last_icon: None, busy: false, leak: Tracker::new(), leaks: HashSet::new(), started: Instant::now(), ticks: 0, sched: Scheduler::new(Default::default()), svc_up: false, last_pause_sent: None, was_fullscreen: false, trimmed: HashMap::new(), last_clean: None }));
+    let app: Shared = Rc::new(RefCell::new(App::new(Settings::load())));
     APP.with(|s| *s.borrow_mut() = Some(app.clone()));
     let a = app.clone();
     tray::install(move |cmd| on_cmd(&a, cmd));
@@ -238,8 +251,8 @@ pub fn run(open_settings: bool, after: bool) {
     if !err.is_empty() { applog::log(&format!("горячая клавиша: {err}")); }
     tick(&app);
     probe_service();
-    settings_ui::check_updates_quietly();
-    if open_settings { settings_ui::open(&app, Section::Overview); }
+    window::check_updates_quietly();
+    if open_settings { window::open(&app, Page::Main); }
     let timer = slint::Timer::default();
     let a = app.clone();
     timer.start(slint::TimerMode::Repeated, Duration::from_secs(2), move || tick(&a));
@@ -269,8 +282,7 @@ fn tick(app: &Shared) {
     }
     drop(a);
     if auto_clean { start_clean_with(app, true); }
-    popup::refresh(app);
-    settings_ui::refresh(app);
+    window::refresh(app);
 }
 
 /// Раз в ~6 с. Игра на весь экран — пауза (себе и службе, раз в 30 с). Без службы — свой планировщик; true — пора чистить.
@@ -353,7 +365,7 @@ pub fn install_to_start() {
     });
 }
 
-/// Раз в минуту: кто из своих программ растёт уже час — уведомить один раз и пометить в «Процессах».
+/// Раз в минуту: кто из своих программ растёт уже час — уведомить один раз и пометить в списке программ.
 fn sample_leaks(a: &mut App) {
     let list = rustyram::procs::own();
     let now = a.started.elapsed().as_secs();
@@ -368,7 +380,7 @@ fn sample_leaks(a: &mut App) {
     }
 }
 
-pub fn open_settings(app: &Shared) { settings_ui::open(app, Section::Overview); }
+pub fn open_settings(app: &Shared) { window::open(app, Page::Main); }
 
 /// Аргумент установки службы: сразу с правилами программы (один набор на всё).
 pub fn install_service_arg(app: &Shared) -> String {
@@ -380,26 +392,26 @@ pub fn trim_group(app: &Shared, key: &str) {
     let pids: Vec<u32> = rustyram::procs::own().into_iter().filter(|p| p.name.to_lowercase() == key).map(|p| p.pid).collect();
     let got: Vec<Option<u64>> = pids.iter().map(|&pid| clean::trim_pid(pid)).collect();
     let freed = if got.iter().all(Option::is_none) { None } else { Some(got.iter().flatten().sum()) };
-    let (text, ok) = popup::trim_badge(freed);
+    let (text, ok) = frame::trim_badge(freed);
     applog::log(&format!("поджать {key} ({} шт.): {text}", pids.len()));
     { let mut a = app.borrow_mut(); for pid in &pids { a.trimmed.insert(*pid, (text.clone(), ok, Instant::now())); } }
-    popup::refresh(app);
-    settings_ui::refresh(app);
+    window::refresh(app);
     let a = Rc::downgrade(app);
-    slint::Timer::single_shot(Duration::from_secs(BADGE_S), move || if let Some(a) = a.upgrade() { popup::refresh(&a); settings_ui::refresh(&a); });
+    slint::Timer::single_shot(Duration::from_secs(BADGE_S), move || if let Some(a) = a.upgrade() { window::refresh(&a); });
 }
 
 fn on_cmd(app: &Shared, cmd: TrayCmd) {
     match cmd {
-        TrayCmd::Popup => popup::toggle(app),
+        TrayCmd::Toggle => window::toggle(app),
+        TrayCmd::Menu => crate::menu::show(app),
         TrayCmd::Settings => open_settings(app),
         TrayCmd::Install => install_to_start(),
-        TrayCmd::CheckUpdates => { settings_ui::open(app, Section::About); settings_ui::check_updates(); }
+        TrayCmd::CheckUpdates => { window::open(app, Page::About); window::check_updates(); }
         TrayCmd::Clean | TrayCmd::Hotkey => start_clean(app),
         TrayCmd::Quit => tray::exit_now(),
         TrayCmd::Threshold(v) => {
-            { let mut a = app.borrow_mut(); a.settings.auto = settings_ui::picked(a.settings.auto, 0, v); a.apply_auto(); }
-            settings_ui::rules_changed(app);
+            { let mut a = app.borrow_mut(); a.settings.auto = window::picked(a.settings.auto, 0, v); a.apply_auto(); }
+            window::rules_changed(app);
         }
     }
 }
@@ -415,8 +427,7 @@ fn start_clean_with(app: &Shared, auto: bool) {
         (if auto { a.settings.areas.for_auto() } else { a.settings.areas }, a.settings.exclude.clone())
     };
     // отклик сразу: кнопки «нажаты» и крутятся; цифры обновит finish_clean
-    popup::set_busy(true);
-    settings_ui::set_busy(true);
+    window::set_busy(true);
     // поток не держит Rc (он не Send): результат вернётся в поток UI через event loop и APP
     std::thread::spawn(move || {
         let started = Instant::now();
@@ -446,13 +457,11 @@ fn finish_clean(app: &Shared, r: Cleaned) {
         a.settings.notify
     };
     applog::log(&format!("очистка: освобождено {mb} МБ{}", if r.failed.is_empty() { String::new() } else { format!(", не удалось: {}", r.failed.join(", ")) }));
-    let text = format!("Освобождено {}", popup::fmt_size(r.freed));
+    let text = format!("Освобождено {}", frame::fmt_size(r.freed));
     let note = r.note.map(str::to_string).unwrap_or_default();
-    settings_ui::cleaned(note.clone());
-    if popup::is_open() {
-        // поп-ап открыт — итог видно в нём, всплывающее уведомление лишнее
-        popup::cleaned(app, note);
-    } else if notify {
+    window::cleaned(note);
+    // окно на виду — итог в нём, всплывающее уведомление лишнее
+    if notify && !window::is_visible() {
         tray::toast(&text, r.note.unwrap_or("Память очищена"));
     }
     tick(app);

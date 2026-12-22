@@ -169,6 +169,30 @@ pub fn file_icon_rgba(path: &str) -> Option<(u32, Vec<u8>)> {
     }
 }
 
+/// Описание файла из exe («Microsoft Edge») — им программу называет диспетчер задач; нет — None.
+pub fn file_description(path: &str) -> Option<String> {
+    use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+    let w = wide(path);
+    // SAFETY: строки с NUL; буфер выровнен и нужного размера, указатели из VerQueryValueW смотрят в него же
+    unsafe {
+        let n = GetFileVersionInfoSizeW(w.as_ptr(), null_mut());
+        if n == 0 { return None; }
+        let mut buf = vec![0u32; n.div_ceil(4) as usize];
+        if GetFileVersionInfoW(w.as_ptr(), 0, n, buf.as_mut_ptr().cast()) == 0 { return None; }
+        let query = |key: &str| {
+            let (mut p, mut len) = (null_mut::<std::ffi::c_void>(), 0u32);
+            let ok = VerQueryValueW(buf.as_ptr().cast(), wide(key).as_ptr(), &mut p, &mut len) != 0;
+            (ok && !p.is_null() && len > 0).then_some((p.cast::<u16>().cast_const(), len as usize))
+        };
+        // первый язык из таблицы; длина у неё в байтах, у строк — в символах
+        let (lang, _) = query(r"\VarFileInfo\Translation").filter(|(_, len)| *len >= 4)?;
+        let (text, len) = query(&format!(r"\StringFileInfo\{:04x}{:04x}\FileDescription", *lang, *lang.add(1)))?;
+        let s = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+        let s = s.split('\0').next().unwrap_or_default().trim();
+        (!s.is_empty()).then(|| s.to_string())
+    }
+}
+
 /// HICON → RGBA (сторона, пиксели); значок уничтожает.
 /// SAFETY: `icon` — живой значок, принадлежит нам.
 unsafe fn icon_rgba(icon: windows_sys::Win32::UI::WindowsAndMessaging::HICON) -> Option<(u32, Vec<u8>)> {

@@ -1,10 +1,11 @@
 //! Значок в трее, меню, уведомления, горячая клавиша и один экземпляр на сессию. Win32 напрямую
 //! (схема из RustShooter): окно-невидимка ловит клики по значку и просьбу второго экземпляра открыть настройки.
+use crate::MenuRow;
 use rustyram::winsys::wide;
 use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 use std::time::Duration;
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::System::Threading::CreateMutexW;
@@ -12,7 +13,7 @@ use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum TrayCmd { Popup, Clean, Settings, CheckUpdates, Install, Quit, Hotkey, /** порог автоочистки из меню; 0 — выкл */ Threshold(u32) }
+pub enum TrayCmd { /** левый щелчок по значку */ Toggle, /** правый */ Menu, Clean, Settings, CheckUpdates, Install, Quit, Hotkey, /** порог автоочистки из меню; 0 — выкл */ Threshold(u32) }
 
 const CLASS: &str = "RustyRAM.tray";
 const WM_TRAY: u32 = WM_APP + 1;
@@ -115,8 +116,11 @@ pub fn ask_running_to_quit() {
 pub fn set_can_install(on: bool) { CAN_INSTALL.with(|c| c.set(on)); }
 pub fn set_threshold(v: u32) { THRESHOLD.with(|c| c.set(v)); }
 
-/// Пункты подменю порога: id = 100 + значение (0 — выкл).
+/// Пункты списка порогов: id = 100 + значение (0 — выкл).
 const THRESHOLD_ID: usize = 100;
+/// «Автоочистка при» — открыть список порогов и вернуться из него.
+pub const LIMITS_ID: usize = 6;
+pub const BACK_ID: usize = 7;
 
 /// Окно-невидимка и значок; вызывать в потоке UI. Команды приходят в `on_cmd` после текущего сообщения.
 pub fn install(on_cmd: impl Fn(TrayCmd) + 'static) {
@@ -181,7 +185,7 @@ unsafe fn apply(h: HWND, op: u32) {
     }
 }
 
-/// Где значок на экране (для поп-апа).
+/// Где значок на экране (рядом открывается окно).
 pub fn icon_rect() -> Option<RECT> {
     let h = WND.with(Cell::get);
     // SAFETY: идентификатор нашего значка
@@ -237,60 +241,27 @@ const MENU: &[(usize, &str, Option<TrayCmd>)] = &[
     (5, "Выход", Some(TrayCmd::Quit)),
 ];
 
-/// Меню в цвет панели задач, как у значков Windows. Документированного способа нет: uxtheme.dll
-/// по номерам — 135 SetPreferredAppMode (2 — тёмные, 3 — светлые), 136 FlushMenuThemes. Нет функций — меню светлое.
-fn theme_menus() {
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-    // SAFETY: системная библиотека; сигнатуры функций по номерам стабильны с Windows 10 1903
-    unsafe {
-        let m = LoadLibraryW(wide("uxtheme.dll").as_ptr());
-        if m.is_null() { return; }
-        if let Some(f) = GetProcAddress(m, 135usize as *const u8) {
-            let set: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(f);
-            set(if light_taskbar() { 3 } else { 2 });
-        }
-        if let Some(f) = GetProcAddress(m, 136usize as *const u8) {
-            let flush: unsafe extern "system" fn() = std::mem::transmute(f);
-            flush();
-        }
+/// Пункты меню; `limits` — список порогов автоочистки (как у Mem Reduct: прямо из трея).
+pub fn rows(limits: bool) -> Vec<MenuRow> {
+    let cur = THRESHOLD.with(Cell::get);
+    let value = |v: u32| crate::window::label(v, "%");
+    if limits {
+        let back = MenuRow { id: BACK_ID as i32, title: "Автоочистка при".into(), back: true, ..Default::default() };
+        return std::iter::once(back).chain(crate::window::choices(crate::window::THRESHOLDS, cur).into_iter()
+            .map(|v| MenuRow { id: (THRESHOLD_ID + v as usize) as i32, title: value(v).into(), on: v == cur, ..Default::default() })).collect();
     }
+    let mut out = vec![];
+    for &(id, title, cmd) in MENU {
+        if cmd == Some(TrayCmd::Install) && !CAN_INSTALL.with(Cell::get) { continue; }
+        out.push(MenuRow { id: id as i32, title: title.into(), ..Default::default() });
+        if id == 2 { out.push(MenuRow { id: LIMITS_ID as i32, title: "Автоочистка".into(), value: if cur == 0 { value(0) } else { format!("при {}", value(cur)) }.into(), more: true, ..Default::default() }); }
+    }
+    out
 }
 
 pub(crate) fn dispatch_menu(id:usize) {
     if (THRESHOLD_ID..THRESHOLD_ID+100).contains(&id){send(TrayCmd::Threshold((id-THRESHOLD_ID)as u32));}
     else if let Some(cmd)=MENU.iter().find(|e|e.0==id&&id!=0).and_then(|e|e.2){send(cmd);}
-}
-
-// Меню — родное Windows: своё окно-меню закрывалось само, когда система не отдавала ему фокус.
-unsafe fn menu(h: HWND) {
-    theme_menus();
-    // SAFETY: меню создаём и уничтожаем здесь
-    unsafe {
-        let m = CreatePopupMenu();
-        for &(id, text, cmd) in MENU {
-            if id == 0 { AppendMenuW(m, MF_SEPARATOR, 0, null()); continue; }
-            if cmd == Some(TrayCmd::Install) && !CAN_INSTALL.with(Cell::get) { continue; }
-            AppendMenuW(m, MF_STRING, id, wide(text).as_ptr());
-            if id == 2 {
-                // как у Mem Reduct: порог автоочистки прямо из трея
-                let sub = CreatePopupMenu();
-                let cur = THRESHOLD.with(Cell::get);
-                for v in crate::settings_ui::choices(crate::settings_ui::THRESHOLDS, cur) {
-                    let flags = MF_STRING | if v == cur { MF_CHECKED } else { 0 };
-                    AppendMenuW(sub, flags, THRESHOLD_ID + v as usize, wide(&crate::settings_ui::label(v, "%")).as_ptr());
-                }
-                AppendMenuW(m, MF_POPUP, sub as usize, wide("Автоочистка при").as_ptr());
-            }
-        }
-        SetMenuDefaultItem(m, 1, 0);
-        let mut p = POINT { x: 0, y: 0 };
-        GetCursorPos(&mut p);
-        SetForegroundWindow(h); // без этого меню не закрывается кликом мимо
-        let id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, null()) as usize;
-        DestroyMenu(m);
-        PostMessageW(h, WM_NULL, 0, 0); // MSDN: иначе меню при следующем вызове может не закрыться
-        dispatch_menu(id);
-    }
 }
 
 unsafe extern "system" fn proc_(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -301,8 +272,8 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
         // NOTIFYICON_VERSION_4: событие — в младшем слове lParam
         WM_TRAY => match (l as u32) & 0xffff {
             // NIN_SELECT (WM_USER) и NIN_KEYSELECT (WM_USER + 1)
-            0x400 | 0x401 => send(TrayCmd::Popup),
-            WM_CONTEXTMENU => unsafe { menu(h) },
+            0x400 | 0x401 => send(TrayCmd::Toggle),
+            WM_CONTEXTMENU => send(TrayCmd::Menu),
             _ => {}
         },
         // Проводник перезапустился — значок пропал, ставим заново

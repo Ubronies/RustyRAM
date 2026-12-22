@@ -1,0 +1,84 @@
+// Меню у значка в трее. Своё, а не системное: Windows 10 системные меню не скругляет. Пункты — из src/menu.rs.
+import { Theme } from "theme.slint";
+import { Glyphs } from "glyphs.slint";
+import { Label } from "controls.slint";
+
+// id 0 — черта; value — значение справа; more — откроет список, back — вернёт из него; on — выбрано
+export struct MenuRow { id: int, title: string, value: string, more: bool, back: bool, on: bool }
+
+component Item inherits Rectangle {
+    in property <MenuRow> item;
+    in property <bool> current;
+    callback picked();
+    callback hovered(bool);
+    callback key(KeyEvent) -> EventResult;
+    height: 34px;
+    border-radius: Theme.radius-control;
+    background: !current ? transparent : ta.pressed ? Theme.track : Theme.subtle-pressed;
+    accessible-role: button; accessible-label: item.title + (item.value != "" ? " " + item.value : "");
+    accessible-checkable: item.on; accessible-checked: item.on;
+    accessible-action-default => { root.picked(); }
+    changed current => { if self.current { fs.focus(); } }
+    HorizontalLayout {
+        padding-left: 12px; padding-right: 12px; spacing: 10px;
+        if root.item.back: Text { text: "\u{E72B}"; color: Theme.text; font-family: Theme.icons; font-size: 11px; vertical-alignment: center; }
+        Label { text: root.item.title; horizontal-stretch: 1; color: root.item.on ? Theme.accent : Theme.text; font-weight: root.item.on || root.item.back ? 600 : 400; }
+        if root.item.value != "": Label { text: root.item.value; color: Theme.secondary; }
+        if root.item.more: Text { text: "\u{E76C}"; color: Theme.secondary; font-family: Theme.icons; font-size: 10px; vertical-alignment: center; }
+    }
+    ta := TouchArea { clicked => { root.picked(); } changed has-hover => { root.hovered(self.has-hover); } }
+    fs := FocusScope { focus-on-click: false; key-pressed(e) => { root.key(e) } }
+}
+
+export component TrayMenu inherits Window {
+    title: "RustyRAM";
+    icon: Glyphs.mark;
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    default-font-family: Theme.font;
+    forward-focus: start;
+    // размер считает src/menu.rs: 34 px на пункт, 9 на черту, 12 на поля
+    width: 260px;
+    in property <length> rows-height: 200px;
+    height: rows-height;
+    in property <[MenuRow]> rows;
+    in-out property <int> current: -1;
+    callback pick(int);
+    callback dismiss();
+
+    // стрелки обходят пункты по кругу мимо черт
+    function step(by: int, from: int) {
+        root.current = mod(from + by, root.rows.length);
+        if root.rows[root.current].id == 0 { root.current = mod(root.current + by, root.rows.length); }
+    }
+    function press(e: KeyEvent) -> EventResult {
+        if e.text == Key.Escape { root.dismiss(); return accept; }
+        if e.text == Key.DownArrow || e.text == Key.Tab { root.step(1, root.current); return accept; }
+        if e.text == Key.UpArrow || e.text == Key.Backtab { root.step(-1, max(0, root.current)); return accept; }
+        if (e.text == Key.Return || e.text == Key.Space) && root.current >= 0 { root.pick(root.rows[root.current].id); return accept; }
+        return reject;
+    }
+    // строки созданы заново — клавиатура осталась у пропавшей
+    public function grab() { start.focus(); }
+    start := FocusScope { key-pressed(e) => { root.press(e) } }
+    Rectangle {
+        background: Theme.solid;
+        border-radius: Theme.radius;
+        border-width: 1px;
+        border-color: Theme.control-stroke;
+        VerticalLayout {
+            padding: 6px;
+            for r[i] in root.rows: VerticalLayout {
+                if r.id == 0: Rectangle { height: 9px; Rectangle { height: 1px; background: Theme.control-stroke; } }
+                if r.id != 0: Item {
+                    item: r;
+                    current: root.current == i;
+                    picked => { root.pick(r.id); }
+                    hovered(h) => { if h { root.current = i; } else if root.current == i { root.current = -1; } }
+                    key(e) => { root.press(e) }
+                }
+            }
+        }
+    }
+}

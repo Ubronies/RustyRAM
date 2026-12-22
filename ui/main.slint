@@ -1,0 +1,102 @@
+// Окно RustyRAM — одно на всё: его открывает и значок в трее, и ярлык. Рамки Windows нет: шапку и скруглённые
+// углы рисуем сами, потому что Windows 10 окна не скругляет.
+import { Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Glyphs } from "glyphs.slint";
+import { Cfg, Page } from "state.slint";
+import { Label, Caption, Link, IconButton, Scroll } from "controls.slint";
+import { MainPage, ProgramsPage, SettingsPage, AreasPage, MemoryPage, AboutPage } from "pages.slint";
+
+component TitleBar inherits Rectangle {
+    property <bool> home: Cfg.page == Page.main;
+    height: 44px;
+    // за шапку окно тащит сама Windows
+    TouchArea { pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { Cfg.drag(); } } }
+    HorizontalLayout {
+        padding-left: root.home ? 20px : 10px;
+        spacing: root.home ? 10px : 6px;
+        // эмблема щурится, пока идёт очистка
+        if root.home: Image { source: Cfg.busy ? Glyphs.mark-squint : Glyphs.mark; width: 20px; height: 20px; y: (parent.height - self.height) / 2; }
+        if !root.home: IconButton { y: 6px; glyph: "\u{E72B}"; glyph-size: 12px; label: "Назад"; clicked => { Cfg.back(); } }
+        Label {
+            horizontal-stretch: 1;
+            text: Cfg.page == Page.programs ? "Все программы" : Cfg.page == Page.settings ? "Настройки" : Cfg.page == Page.areas ? "Что чистить"
+                : Cfg.page == Page.memory ? "Память" : Cfg.page == Page.about ? "О программе" : "RustyRAM";
+        }
+        if root.home: IconButton { y: 6px; glyph: "\u{E713}"; label: "Настройки"; clicked => { Cfg.go(Page.settings); } }
+        HorizontalLayout {
+            IconButton { width: 46px; height: root.height; border-radius: 0; glyph: "\u{E921}"; glyph-size: 10px; label: "Свернуть"; clicked => { Cfg.minimize(); } }
+            IconButton {
+                width: 46px; height: root.height; border-radius: 0; border-top-right-radius: Theme.radius;
+                glyph: "\u{E8BB}"; glyph-size: 10px; label: "Закрыть"; hover: #c42b1c; hover-ink: white;
+                clicked => { Cfg.close(); }
+            }
+        }
+    }
+}
+
+component Footer inherits Rectangle {
+    height: 42px;
+    Rectangle { y: 0; height: 1px; x: 1px; width: parent.width - 2px; background: Theme.separator; }
+    HorizontalLayout {
+        padding-left: 20px; padding-right: 20px; spacing: 12px;
+        if Cfg.page == Page.main && Cfg.svc-fix == "": Caption { text: Cfg.svc-text; vertical-alignment: center; wrap: no-wrap; }
+        if Cfg.page == Page.main && Cfg.svc-fix != "": Link { text: Cfg.svc-fix; label: Cfg.svc-text + ". " + Cfg.svc-fix; font-size: Theme.caption; clicked => { Cfg.fix-service(); } }
+        if Cfg.page == Page.main: Caption {
+            horizontal-stretch: 1; horizontal-alignment: right; vertical-alignment: center; wrap: no-wrap; overflow: elide;
+            text: Cfg.last-freed != "" ? "Освобождено " + Cfg.last-freed + " " + Cfg.last-ago : "Всего освобождено " + Cfg.freed-text;
+        }
+        if Cfg.page == Page.programs: Caption { text: Cfg.proc-footer; vertical-alignment: center; wrap: no-wrap; overflow: elide; }
+        if Cfg.page == Page.settings: Link { text: "Версия " + Cfg.version; label: "О программе, версия " + Cfg.version; font-size: Theme.caption; clicked => { Cfg.go(Page.about); } }
+        if Cfg.page == Page.settings: Rectangle { horizontal-stretch: 1; }
+        if Cfg.page == Page.settings: Link {
+            text: Cfg.update-ready != "" ? "Обновить до " + Cfg.update-ready : "Проверить обновления"; font-size: Theme.caption;
+            clicked => { Cfg.go(Page.about); if Cfg.update-ready == "" { Cfg.check-updates(); } }
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "RustyRAM";
+    icon: Glyphs.mark;
+    no-frame: true;
+    background: transparent;
+    default-font-family: Theme.font;
+    // размер повторён в src/window.rs (SIZE); на маленьком экране окно ниже, страница прокручивается
+    in property <length> fit-height: 690px;
+    width: 400px;
+    height: fit-height;
+    forward-focus: keys;
+    // полосы прокрутки — из стандартных элементов: тему им говорим отдельно
+    property <bool> dark: Theme.dark;
+    changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
+    init => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
+
+    Rectangle {
+        background: Theme.backdrop;
+        border-radius: Theme.radius;
+        border-width: 1px;
+        border-color: Theme.edge;
+        keys := FocusScope {
+            focus-on-click: false;
+            key-pressed(e) => {
+                if e.text != Key.Escape { return reject; }
+                if Cfg.page == Page.main { Cfg.close(); } else { Cfg.back(); }
+                accept
+            }
+            VerticalLayout {
+                TitleBar { }
+                Rectangle {
+                    vertical-stretch: 1;
+                    if Cfg.page == Page.main: Scroll { MainPage { } }
+                    if Cfg.page == Page.programs: Scroll { ProgramsPage { } }
+                    if Cfg.page == Page.settings: Scroll { SettingsPage { } }
+                    if Cfg.page == Page.areas: Scroll { AreasPage { } }
+                    if Cfg.page == Page.memory: Scroll { MemoryPage { } }
+                    if Cfg.page == Page.about: Scroll { AboutPage { } }
+                }
+                if Cfg.page == Page.main || Cfg.page == Page.programs || Cfg.page == Page.settings: Footer { }
+            }
+        }
+    }
+}

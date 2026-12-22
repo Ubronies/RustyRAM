@@ -9,7 +9,6 @@ pub mod hotkey;
 pub mod ipc;
 pub mod leak;
 pub mod mem;
-pub mod memmap;
 pub mod pipeio;
 pub mod procs;
 pub mod service;

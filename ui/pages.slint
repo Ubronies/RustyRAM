@@ -1,0 +1,529 @@
+// Страницы окна. Главная — память, кнопка и самые большие программы; остальное открывается с неё.
+import { KeyPress, FocusRing } from "a11y.slint";
+import { Theme } from "theme.slint";
+import { Glyphs } from "glyphs.slint";
+import { Cfg, Page, ProcItem, Usage } from "state.slint";
+import { Label, Caption, Heading, Gap, Sep, Glyph, AppIcon, Bar, Link, Pill, Toggle, Button, IconButton, TextTabs, Choice, Field, Row } from "controls.slint";
+
+// Поля страницы.
+component Body inherits VerticalLayout {
+    padding-left: 20px; padding-right: 20px; padding-top: 4px; padding-bottom: 12px;
+}
+
+component Section inherits VerticalLayout {
+    in property <string> title;
+    in property <bool> first;
+    padding-top: first ? 0px : 20px;
+    Heading { height: 20px; text: root.title; }
+    Gap { height: 4px; }
+}
+
+// Подкачка и кэш на главной: то же строение, что у памяти над ними, — подпись, полоса, числа.
+component Stat inherits VerticalLayout {
+    in property <string> title;
+    in property <Usage> usage;
+    horizontal-stretch: 1;
+    accessible-role: text;
+    accessible-label: title + ": " + usage.text + ", " + usage.pct + " %";
+    HorizontalLayout {
+        height: 20px;
+        Label { text: root.title; horizontal-stretch: 1; }
+        Label { text: root.usage.pct + " %"; }
+    }
+    Gap { height: 6px; }
+    Bar { value: root.usage.share; }
+    Gap { height: 6px; }
+    Caption { text: root.usage.text; wrap: no-wrap; }
+}
+
+// Программа: на главной — одной строкой, в списке (detailed) — с подробностями и раскрытием процессов.
+// «Не трогать» и «Поджать» появляются под мышью и когда до них дошли клавишей Tab.
+component ProgramRow inherits Rectangle {
+    in property <ProcItem> p;
+    in property <bool> detailed;
+    property <bool> group: detailed && !p.child && p.count > 1;
+    property <bool> active: ta.has-hover || keep.focused || trim.focused || fold.has-focus;
+    out property <bool> has-hover: ta.has-hover;
+    height: !detailed ? 36px : p.child ? 32px : 48px;
+    ta := TouchArea {
+        x: -8px;
+        width: parent.width + 16px;
+        mouse-cursor: root.group ? pointer : default;
+        clicked => { if root.group { Cfg.toggle-group(root.p.key); } }
+        Rectangle { background: root.active ? Theme.subtle : transparent; border-radius: Theme.radius-control; }
+        HorizontalLayout {
+            padding-left: root.p.child ? 40px : 8px;
+            padding-right: 8px;
+            if !root.p.child: AppIcon { source: root.p.icon; y: (parent.height - self.height) / 2; }
+            if !root.p.child: Gap { width: 12px; }
+            VerticalLayout {
+                alignment: center; horizontal-stretch: 1;
+                HorizontalLayout {
+                    spacing: 6px;
+                    Label { text: root.p.name; overflow: elide; color: root.p.child ? Theme.secondary : Theme.text; }
+                    if root.group: Caption { text: root.p.count; vertical-alignment: center; wrap: no-wrap; accessible-label: "процессов: " + root.p.count; }
+                    if root.group: Text { text: root.p.expanded ? "\u{E70E}" : "\u{E70D}"; font-family: Theme.icons; font-size: 9px; color: Theme.secondary; vertical-alignment: center; }
+                    if root.p.leak: Pill { text: "растёт"; tint: Theme.yellow; accessible-role: text; accessible-label: "Растёт уже час — похоже на утечку памяти"; }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if root.detailed && !root.p.child: Caption {
+                    font-size: Theme.small; wrap: no-wrap; overflow: elide;
+                    text: (root.p.excluded ? "Не чистится, всего " : "Всего ") + root.p.mb + ", в подкачке " + root.p.swap;
+                }
+            }
+            if root.p.badge != "": Label {
+                text: root.p.badge; color: root.p.badge-ok ? Theme.green : Theme.yellow; font-size: Theme.caption;
+                accessible-role: text; accessible-live-region: AccessibleLiveness.polite;
+            }
+            // свёрнуто по ширине, а не убрано: иначе до ссылок не дойти клавиатурой
+            Rectangle {
+                width: root.active ? acts.preferred-width : 0px;
+                clip: true;
+                acts := HorizontalLayout {
+                    x: 0; width: self.preferred-width;
+                    padding-left: 12px; spacing: 16px;
+                    keep := Link {
+                        visible: !root.p.child;
+                        width: root.p.child ? 0px : self.preferred-width;
+                        text: root.p.excluded ? "Снова чистить" : "Не трогать"; label: self.text + ": " + root.p.name;
+                        clicked => { Cfg.toggle-exclude(root.p.key); }
+                    }
+                    trim := Link {
+                        text: "Поджать"; label: "Поджать: " + root.p.name;
+                        clicked => { if root.p.child { Cfg.trim(root.p.pid); } else { Cfg.trim-group(root.p.key); } }
+                    }
+                }
+            }
+            Gap { width: 14px; }
+            Label { text: root.p.ws; horizontal-alignment: right; color: root.p.child ? Theme.secondary : Theme.text; }
+        }
+    }
+    fold := KeyPress {
+        enabled: root.group;
+        accessible-role: button;
+        accessible-label: (root.p.expanded ? "Свернуть процессы: " : "Показать процессы: ") + root.p.name;
+        accessible-action-default => { Cfg.toggle-group(root.p.key); }
+        activate => { Cfg.toggle-group(root.p.key); }
+    }
+    FocusRing { x: -8px; width: parent.width + 16px; show: fold.has-focus; }
+}
+
+// Режим очистки и что он делает — на главной и в «Что чистить».
+component PresetTabs inherits TextTabs {
+    accessible-role: tab-list; accessible-label: "Режим очистки";
+    options: Cfg.preset == 2 ? ["Безопасная", "Глубокая", "Своя"] : ["Безопасная", "Глубокая"];
+    selected: Cfg.preset;
+    picked(i) => { if i < 2 { Cfg.set-preset(i); } }
+}
+
+export component MainPage inherits Body {
+    Text {
+        text: "Занято " + Cfg.ram.text; overflow: elide;
+        color: Cfg.level == 2 ? Theme.red : Theme.text;
+        font-family: Theme.font; font-size: Theme.headline; font-weight: 600;
+    }
+    Gap { height: 10px; }
+    Bar { height: 6px; value: Cfg.ram.share; tint: Cfg.level == 2 ? Theme.bar-red : Theme.fill; }
+    Gap { height: 8px; }
+    HorizontalLayout {
+        Caption { text: "Свободно " + Cfg.ram.free + ", занято " + Cfg.ram.pct + " %"; horizontal-stretch: 1; wrap: no-wrap; vertical-alignment: center; }
+        Link { text: "Подробнее"; label: "Подробнее о памяти"; font-size: Theme.caption; clicked => { Cfg.go(Page.memory); } }
+    }
+    Gap { height: 16px; }
+    HorizontalLayout {
+        spacing: 24px;
+        if Cfg.has-swap: Stat { title: "Файл подкачки"; usage: Cfg.swap; }
+        Stat { title: "Системный кэш"; usage: Cfg.cache; }
+    }
+    Gap { height: 18px; }
+    Button {
+        primary: true; height: 44px; font-size: 15px; busy: Cfg.busy;
+        text: Cfg.busy ? "Очистка…" : Cfg.estimate != "" ? "Очистить " + Cfg.estimate : "Очистить";
+        clicked => { Cfg.clean-now(); }
+    }
+    Gap { height: 12px; }
+    HorizontalLayout {
+        PresetTabs { }
+        Rectangle { horizontal-stretch: 1; }
+        Link { height: 22px; y: 0; text: "Что чистить"; clicked => { Cfg.go(Page.areas); } }
+    }
+    Gap { height: 8px; }
+    Caption {
+        text: Cfg.clean-note != "" ? Cfg.clean-note
+            : Cfg.preset == 0 ? "Убирает только лишний кэш, программы не замедлятся."
+            : Cfg.preset == 1 ? "Ещё выгружает ваши программы: на миг подтормозят." : "Чистится только то, что вы отметили.";
+    }
+    Gap { height: 18px; }
+    HorizontalLayout {
+        height: 20px;
+        Heading { text: "Больше всего памяти"; horizontal-stretch: 1; }
+        Link { text: "Все программы"; clicked => { Cfg.go(Page.programs); } }
+    }
+    Gap { height: 4px; }
+    for p in Cfg.top: ProgramRow { p: p; changed has-hover => { Cfg.top-hover = self.has-hover; } }
+    Gap { height: 14px; }
+    HorizontalLayout {
+        height: 20px;
+        Heading { text: "Автоочистка"; horizontal-stretch: 1; }
+        if Cfg.picks[2].index > 0: Caption { text: "И каждые " + Cfg.picks[2].options[Cfg.picks[2].index]; wrap: no-wrap; vertical-alignment: center; }
+    }
+    HorizontalLayout {
+        height: 40px;
+        Label { text: "Когда занято больше "; }
+        VerticalLayout { alignment: center; Choice {
+            left: true; label: "Порог автоочистки";
+            options: Cfg.picks[0].options; selected: Cfg.picks[0].index; shown: Cfg.last-threshold + " %";
+            chosen(i) => { Cfg.pick(0, i); }
+        } }
+        Rectangle { horizontal-stretch: 1; }
+        VerticalLayout { alignment: center; Toggle {
+            label: "Чистить, когда занято больше " + Cfg.last-threshold + " %"; controlled: true; on: Cfg.threshold > 0;
+            toggled(v) => { Cfg.set-threshold(v ? Cfg.last-threshold : 0); }
+        } }
+    }
+}
+
+export component ProgramsPage inherits Body {
+    Rectangle {
+        height: 34px;
+        Field { width: parent.width; inset: 34px; placeholder: "Найти программу"; edited(t) => { Cfg.filter-procs(t); } }
+        Glyph { source: Glyphs.search; x: 10px; width: 16px; height: 16px; y: (parent.height - self.height) / 2; }
+    }
+    Gap { height: 12px; }
+    TextTabs {
+        accessible-role: tab-list; accessible-label: "Какие программы показать";
+        options: ["Все", "От 500 МБ", "Браузеры", "Свёрнутые"]; selected: Cfg.chip;
+        picked(i) => { Cfg.set-chip(i); }
+    }
+    Gap { height: 6px; }
+    HorizontalLayout {
+        height: 32px;
+        Caption { text: "Порядок: "; vertical-alignment: center; wrap: no-wrap; }
+        VerticalLayout { alignment: center; Choice {
+            left: true; label: "Порядок программ";
+            options: ["по имени", "сколько всего", "сколько в памяти", "сколько в подкачке"]; selected: Cfg.proc-sort;
+            chosen(i) => { Cfg.sort-procs(i); }
+        } }
+        Rectangle { horizontal-stretch: 1; }
+        IconButton {
+            glyph: Cfg.proc-asc ? "\u{E74A}" : "\u{E74B}"; glyph-size: 12px;
+            label: Cfg.proc-asc ? "Порядок по возрастанию, перевернуть" : "Порядок по убыванию, перевернуть";
+            clicked => { Cfg.sort-procs(Cfg.proc-sort); }
+        }
+    }
+    Gap { height: 2px; }
+    for p in Cfg.procs: ProgramRow { p: p; detailed: true; }
+    if Cfg.procs.length == 0: Caption { height: 60px; text: "Таких программ сейчас нет. Измените поиск или выберите «Все»."; vertical-alignment: center; }
+}
+
+export component AreasPage inherits Body {
+    PresetTabs { }
+    Gap { height: 8px; }
+    Caption { text: "Безопасная не замедляет работу. Глубокая ещё выгружает ваши программы. Отметите своё — появится режим «Своя»."; }
+    Gap { height: 8px; }
+    for a[i] in Cfg.areas: Row {
+        title: a.title;
+        hint: a.locked ? a.hint : a.checked && a.tier == 2 ? "После очистки всё открытое какое-то время будет подтормаживать. Автоочистка эту область не трогает." : a.text;
+        hint-color: a.checked && a.tier == 2 ? Theme.red : Theme.secondary;
+        VerticalLayout {
+            spacing: 6px;
+            HorizontalLayout {
+                alignment: end;
+                if !a.locked: Toggle { label: a.title; on: a.checked; controlled: true; toggled => { Cfg.toggle-area(i); } }
+                if a.locked: Glyph { source: Glyphs.lock; tint: Theme.tertiary; accessible-role: text; accessible-label: a.hint; }
+            }
+            if a.tier > 0 && !a.locked: HorizontalLayout {
+                alignment: end;
+                Pill { text: a.tier == 1 ? "Заметно" : "Тормозит"; tint: a.tier == 1 ? Theme.yellow : Theme.red; }
+            }
+        }
+    }
+}
+
+// График загрузки за час. Контуры — в рамке 308 × 64, растягиваются по месту.
+component HourChart inherits Rectangle {
+    property <length> left: 44px;
+    property <length> plot: root.height - 22px;
+    clip: true;
+    for t[i] in ["100 %", "50 %", "0 %"]: Rectangle {
+        y: (root.plot - 1px) * i / 2; height: 1px; x: root.left; width: root.width - root.left;
+        background: Theme.separator;
+    }
+    for t[i] in ["100 %", "50 %", "0 %"]: Text {
+        x: 0; width: root.left - 8px; y: max(0px, min(root.plot - 16px, (root.plot - 1px) * i / 2 - 8px));
+        text: t; color: Theme.tertiary; font-family: Theme.font; font-size: Theme.small; horizontal-alignment: right;
+    }
+    for t[i] in Cfg.times: Text {
+        width: 40px; y: root.plot + 5px;
+        x: max(root.left, min(root.width - 40px, root.left + (root.width - root.left) * i / max(1, Cfg.times.length - 1) - 20px));
+        text: t; color: Theme.tertiary; font-family: Theme.font; font-size: Theme.small;
+        horizontal-alignment: i == 0 ? TextHorizontalAlignment.left : i == Cfg.times.length - 1 ? TextHorizontalAlignment.right : TextHorizontalAlignment.center;
+    }
+    Path {
+        x: root.left; y: 0; width: root.width - root.left; height: root.plot;
+        viewbox-width: 308; viewbox-height: 64; fit: fill;
+        commands: Cfg.area; fill: Theme.fill.with-alpha(0.28);
+    }
+    Path {
+        x: root.left; y: 0; width: root.width - root.left; height: root.plot;
+        viewbox-width: 308; viewbox-height: 64; fit: fill;
+        commands: Cfg.line; stroke: Theme.accent; stroke-width: 1.5px;
+    }
+}
+
+component UsageRow inherits VerticalLayout {
+    in property <string> title;
+    in property <string> note;
+    in property <Usage> usage;
+    padding-top: 18px;
+    HorizontalLayout {
+        height: 20px;
+        Label { text: root.title; horizontal-stretch: 1; }
+        Label { text: root.usage.text; }
+    }
+    Gap { height: 6px; }
+    Bar { value: root.usage.share; }
+    Gap { height: 6px; }
+    HorizontalLayout {
+        Caption { text: root.usage.free != "" ? "Свободно " + root.usage.free : root.note; horizontal-stretch: 1; }
+        Caption { text: root.usage.pct + " %"; wrap: no-wrap; }
+    }
+    if root.usage.free != "" && root.note != "": Caption { text: root.note; }
+}
+
+export component MemoryPage inherits Body {
+    Heading { height: 20px; text: "Последний час"; }
+    Gap { height: 12px; }
+    HourChart { height: 142px; }
+    UsageRow { title: "Оперативная память"; usage: Cfg.ram; }
+    if Cfg.has-swap: UsageRow { title: "Файл подкачки"; usage: Cfg.swap; note: "Место на диске, куда Windows убирает то, чем давно не пользовались."; }
+    if !Cfg.has-swap: Row { title: "Файл подкачки"; Label { text: "выключен"; color: Theme.secondary; } }
+    UsageRow { title: "Системный кэш"; usage: Cfg.cache; note: "Недавние файлы. Программам Windows отдаст это место сразу."; }
+    UsageRow { title: "Обещано программам"; usage: Cfg.commit; note: "Больше памяти вместе с подкачкой Windows выдать не может."; }
+    Gap { height: 10px; }
+    Row { title: "Всего освобождено"; Label { text: Cfg.freed-text; } }
+}
+
+// Поле горячей клавиши: щёлкнуть и нажать сочетание. Esc — отмена, Backspace — без клавиши.
+component HotkeyBox inherits Rectangle {
+    property <bool> listening: fs.has-focus;
+    width: max(tx.preferred-width, listening ? 160px : 40px);
+    height: 28px;
+    border-radius: Theme.radius-control;
+    border-width: listening ? 1px : 0px;
+    border-color: Theme.accent;
+    accessible-role: button;
+    accessible-label: "Горячая клавиша: " + (Cfg.hotkey != "" ? Cfg.hotkey : "нет");
+    accessible-action-default => { fs.focus(); }
+    tx := Label {
+        x: listening ? 10px : parent.width - self.width;
+        text: listening ? "Нажмите сочетание…" : Cfg.hotkey != "" ? Cfg.hotkey : "нет";
+        color: listening ? Theme.secondary : Cfg.hotkey-error != "" ? Theme.red : ta.has-hover ? Theme.accent-hover : Theme.accent;
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { fs.focus(); } }
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape { fs.clear-focus(); return accept; }
+            if e.text == Key.Backspace || e.text == Key.Delete { Cfg.hotkey-clear(); fs.clear-focus(); return accept; }
+            // Tab уводит дальше, одиночные модификаторы ждут клавишу
+            if e.text == Key.Tab || e.text == Key.Backtab { return reject; }
+            if e.text == Key.Control || e.text == Key.Shift || e.text == Key.Alt || e.text == Key.Meta
+                || e.text == Key.ControlR || e.text == Key.ShiftR || e.text == Key.AltGr || e.text == Key.MetaR { return accept; }
+            Cfg.hotkey-key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta);
+            fs.clear-focus();
+            accept
+        }
+    }
+}
+
+// Значок в трее на тёмной и светлой панели задач — настоящие пиксели.
+component TrayPreview inherits HorizontalLayout {
+    spacing: 8px;
+    for light in [false, true]: Rectangle {
+        width: 64px; height: 36px;
+        border-radius: Theme.radius-control;
+        border-width: 1px; border-color: Theme.control-stroke;
+        background: light ? #eeeeee : #1c1c1c;
+        Image { source: light ? Theme.tray-on-light : Theme.tray-on-dark; width: 24px; height: 24px; }
+    }
+}
+
+export component SettingsPage inherits Body {
+    Section {
+        first: true; title: "Автоочистка";
+        Row {
+            title: "Когда занято больше";
+            Choice { label: "Порог автоочистки"; options: Cfg.picks[0].options; selected: Cfg.picks[0].index; chosen(i) => { Cfg.pick(0, i); } }
+        }
+        if Cfg.threshold > 0: Row {
+            title: "Пауза между такими очистками";
+            hint: "Чтобы не чистить подряд, пока память заполняется снова.";
+            Choice { label: "Пауза между очистками"; options: Cfg.picks[1].options; selected: Cfg.picks[1].index; chosen(i) => { Cfg.pick(1, i); } }
+        }
+        Row {
+            title: "По таймеру";
+            hint: "Через равные промежутки, даже если памяти хватает.";
+            Choice { label: "Очистка по таймеру"; options: Cfg.picks[2].options; selected: Cfg.picks[2].index; chosen(i) => { Cfg.pick(2, i); } }
+        }
+        Row {
+            title: "Не чистить во время игр и видео";
+            hint: "Пока что-нибудь открыто на весь экран.";
+            Toggle { label: "Не чистить во время игр и видео"; on: Cfg.fullscreen; toggled(v) => { Cfg.fullscreen = v; Cfg.changed(); } }
+        }
+        Row {
+            title: "Не чистить от батареи";
+            hint: "Очистка нагружает диск и процессор и тратит заряд.";
+            Toggle { label: "Не чистить от батареи"; on: Cfg.battery; toggled(v) => { Cfg.battery = v; Cfg.changed(); } }
+        }
+        Row {
+            title: "Что чистить";
+            Link { text: Cfg.preset == 0 ? "Безопасная" : Cfg.preset == 1 ? "Глубокая" : "Своя"; label: "Что чистить: " + self.text; clicked => { Cfg.go(Page.areas); } }
+        }
+    }
+    Section {
+        title: "Служба Windows";
+        Row {
+            title: "Чистить даже до входа в Windows";
+            hint: Cfg.has-service ? "Служба чистит кэш системы и программы всех пользователей по тем же правилам, даже если RustyRAM закрыта."
+                : "Сейчас чистит сама программа, пока запущена, и только ваши программы. Кэш системы — если у неё есть права администратора.";
+            Toggle {
+                label: "Чистить даже до входа в Windows"; controlled: true; on: Cfg.has-service; enabled: Cfg.svc != 0 && Cfg.svc != 5;
+                toggled(v) => { Cfg.set-mode(v); }
+            }
+        }
+        if Cfg.has-service && Cfg.svc-fix != "": Row {
+            title: Cfg.svc-text;
+            Button { shield: true; text: Cfg.svc == 7 ? "Запустить" : Cfg.svc == 3 ? "Обновить" : "Переустановить"; clicked => { Cfg.fix-service(); } }
+        }
+        if Cfg.svc == 6: Row { title: Cfg.svc-text; hint: "Обновите программу: внизу этой страницы, «Проверить обновления»."; }
+        if Cfg.svc-dirty: Row {
+            title: "Служба ещё чистит по прежним правилам";
+            hint: "Чтобы передать ей новые, Windows один раз спросит права администратора.";
+            Button { shield: true; text: "Передать"; clicked => { Cfg.apply-service(); } }
+        }
+        if Cfg.svc-note != "": Caption { text: Cfg.svc-note; color: Theme.yellow; }
+        if Cfg.has-service: Row {
+            title: "Журнал службы";
+            hint: Cfg.svc-log;
+            Link { text: "Показать"; label: "Показать журнал службы"; clicked => { Cfg.open-log(); } }
+        }
+    }
+    Section {
+        title: "Программа";
+        Row {
+            title: "Запускать вместе с Windows";
+            Toggle { label: "Запускать вместе с Windows"; on: Cfg.autostart; toggled(v) => { Cfg.autostart = v; Cfg.changed(); } }
+        }
+        if Cfg.admin-member: Row {
+            title: "Сразу с правами администратора";
+            hint: "Windows спросит подтверждение один раз, дальше RustyRAM запускается с правами без вопросов.";
+            Toggle { label: "Сразу с правами администратора"; on: Cfg.admin-start; controlled: true; toggled(v) => { Cfg.set-admin-start(v); } }
+        }
+        if !Cfg.elevated && !(Cfg.svc == 1 && Cfg.admin): Row {
+            title: "Прав администратора нет";
+            hint: "Чистятся только ваши программы, кэш системы недоступен.";
+            Button { shield: true; text: "Перезапустить"; clicked => { Cfg.restart-admin(); } }
+        }
+        if Cfg.can-install: Row {
+            title: "Программа не установлена";
+            hint: "Установка положит её в Program Files и добавит в меню «Пуск».";
+            Button { shield: true; text: "Установить"; clicked => { Cfg.install-start(); } }
+        }
+        Row {
+            title: "Сообщать, сколько освобождено";
+            hint: "Уведомлением, когда это окно закрыто.";
+            Toggle { label: "Сообщать, сколько освобождено"; on: Cfg.notify; toggled(v) => { Cfg.notify = v; Cfg.changed(); } }
+        }
+        Row {
+            title: "Горячая клавиша очистки";
+            hint: Cfg.hotkey-error != "" ? Cfg.hotkey-error : "Щёлкните справа и нажмите сочетание. Backspace убирает его.";
+            hint-color: Cfg.hotkey-error != "" ? Theme.red : Theme.secondary;
+            HotkeyBox { }
+        }
+    }
+    Section {
+        title: "Вид";
+        Row {
+            title: "Тема";
+            Choice {
+                label: "Тема"; options: ["Как в Windows", "Тёмная", "Светлая"]; selected: Theme.brightness;
+                chosen(i) => { Theme.brightness = i; Theme.appearance-changed(); }
+            }
+        }
+        Row {
+            title: "Значок в трее";
+            hint: "Мало памяти — цифры на жёлтой плашке, совсем мало — на красной.";
+            Choice {
+                label: "Значок в трее"; options: ["Эмблема", "Проценты", "Проценты в рамке", "Проценты на плашке"];
+                selected: Theme.tray-mode == 0 ? 0 : Theme.tray-frame + 1;
+                chosen(i) => { Theme.tray-mode = i == 0 ? 0 : 1; Theme.tray-frame = max(0, i - 1); Theme.appearance-changed(); }
+            }
+        }
+        HorizontalLayout { alignment: end; padding-top: 2px; padding-bottom: 8px; TrayPreview { } }
+        Row {
+            title: "Плавные переходы";
+            Toggle { label: "Плавные переходы"; on: Theme.motion; controlled: true; toggled(v) => { Theme.motion = v; Theme.appearance-changed(); } }
+        }
+    }
+}
+
+// Пасхалка: семь щелчков по значку — покачивания, на седьмом полный оборот и плашка «Амя! Ты булка!».
+export component AboutPage inherits Body {
+    property <int> clicks;
+    property <bool> egg;
+    Gap { height: 12px; }
+    Rectangle {
+        height: 112px;
+        Image {
+            source: root.egg ? Glyphs.mark-spark : Glyphs.mark;
+            width: 112px; height: 112px;
+            transform-rotation: root.egg ? 360deg : Math.mod(root.clicks, 2) == 1 ? 12deg : root.clicks > 0 ? -12deg : 0deg;
+            animate transform-rotation { duration: Theme.animated ? (root.egg ? 600ms : 120ms) : 0ms; easing: ease-out; }
+        }
+        TouchArea {
+            clicked => {
+                root.clicks += 1;
+                if root.clicks >= 7 { root.egg = true; root.clicks = 0; }
+            }
+        }
+    }
+    Gap { height: 12px; }
+    Text { text: "RustyRAM " + Cfg.version; color: Theme.text; font-family: Theme.font; font-size: 20px; font-weight: 600; horizontal-alignment: center; }
+    Gap { height: 6px; }
+    Caption { text: "Очищает оперативную память Windows 10 и 11:\nпо кнопке или сама по вашим правилам."; horizontal-alignment: center; }
+    // цвета плашки одинаковые в обеих темах
+    if root.egg: VerticalLayout {
+        padding-top: 14px;
+        Rectangle {
+            height: 60px;
+            border-radius: Theme.radius;
+            background: @linear-gradient(90deg, #005a9e 0%, #eeadb3 100%);
+            TouchArea { clicked => { root.egg = false; } }
+            HorizontalLayout {
+                padding-left: 14px; padding-right: 14px; spacing: 12px;
+                Image { source: Glyphs.mark-spark; width: 36px; height: 36px; y: (parent.height - self.height) / 2; }
+                VerticalLayout {
+                    alignment: center;
+                    Text { text: "Амя!"; font-family: Theme.font; font-size: 16px; font-weight: 700; color: white; }
+                    Text { text: "Ты булка!"; font-family: Theme.font; font-size: 13px; color: white; }
+                }
+            }
+        }
+    }
+    Gap { height: 20px; }
+    Sep { }
+    Gap { height: 6px; }
+    Row {
+        title: Cfg.update-ready != "" ? "Вышла версия " + Cfg.update-ready : "Обновления";
+        hint: Cfg.update-status;
+        if Cfg.update-ready == "": Button { text: Cfg.update-busy ? "Проверка…" : "Проверить"; enabled: !Cfg.update-busy; clicked => { Cfg.check-updates(); } }
+        if Cfg.update-ready != "": Button { primary: true; text: Cfg.update-busy ? "Загрузка…" : "Обновить"; enabled: !Cfg.update-busy; clicked => { Cfg.apply-update(); } }
+    }
+    Row {
+        title: "Исходный код";
+        hint: "github.com/Ubronies/RustyRAM";
+        Link { text: "Открыть"; label: "Открыть исходный код в браузере"; clicked => { Cfg.open-url("https://github.com/Ubronies/RustyRAM"); } }
+    }
+    Gap { height: 10px; }
+    Caption { text: "Design by Rusty. Made with Claude.\nИдея — Mem Reduct (henrypp), код написан заново на Rust. Лицензия MIT."; }
+}

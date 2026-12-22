@@ -1,19 +1,20 @@
-//! Окно настроек: «Память», «Программы», «Автоочистка», «Настройки» (Общие, Вид, О программе).
-//! Всё применяется сразу. Правила автоочистки одни на программу и службу.
-//! Окно живёт, только пока открыто: закрыли — уничтожаем и отдаём память системе, как поп-ап.
+//! Окно RustyRAM — одно на всё: его открывает и значок в трее, и ярлык. Главная страница, «Все программы»,
+//! «Настройки», «Что чистить», «Память» и «О программе». Всё применяется сразу; правила автоочистки одни
+//! на программу и службу. Окно живёт, только пока открыто: закрыли — уничтожаем и отдаём память системе.
 use crate::app::{self, Shared};
-use crate::{AreaRow, Cfg, Pick, ProcItem, SettingsWindow, Theme};
+use crate::{frame, AreaRow, Cfg, MainWindow, Page, Pick, ProcItem, Theme, Usage};
 use rustyram::ipc::{Request, Response};
 use rustyram::settings::{Areas, Auto, Preset, ServiceConfig};
 use rustyram::svc_client::{Conn, TIMEOUT};
 use rustyram::{mem, procs, trayicon, update, winsys};
-use slint::{ComponentHandle, ModelRc, VecModel};
-use std::cell::RefCell;
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant};
 
-/// Разделы по порядку меню; номер — страница в settings.slint. «О программе» — вкладка «Настроек».
-#[allow(dead_code)] // пока программа открывает «Обзор» и «О программе»; остальные — для ссылок
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Section { Overview, Processes, Auto, Settings, About }
+/// Размер окна в логических пикселях — как в ui/main.slint; на маленьком экране оно ниже.
+const SIZE: (f32, f32) = (400.0, 690.0);
+/// Сколько программ на главной.
+const TOP: usize = 5;
 
 /// Области очистки по уровням: ключ, название, что это и чем грозит, уровень
 /// (0 — безопасно, 1 — заметно, 2 — будут тормоза: только вручную, автоочистка их не трогает).
@@ -25,9 +26,6 @@ const AREAS: [(&str, &str, &str, i32); 6] = [
     ("own_ws", "Ваши программы", "Выгрузить из ОЗУ всё, чем ваши программы сейчас не пользуются. Свёрнутые программы при возврате на миг подтормаживают. Работает без прав администратора.", 1),
     ("all_ws", "Все программы", "То же для всех программ и служб компьютера сразу. Потом подтормаживает всё, что открыто.", 2),
 ];
-
-/// Ширина карты памяти к высоте в окне: 976 × 320.
-const MAP_ASPECT: f32 = 3.05;
 
 /// Выпадающие списки автоочистки: порог (%), пауза между очистками (мин), таймер (мин); 0 — «выкл».
 pub(crate) const THRESHOLDS: &[u32] = &[0, 60, 70, 75, 80, 85, 90, 95];
@@ -92,14 +90,14 @@ fn slot<'a>(a: &'a mut Areas, key: &str) -> &'a mut bool {
     }
 }
 
-/// Строка области очистки для «Очистки». Недоступная показывается с замком и без галочки.
+/// Строка области очистки для «Что чистить». Недоступная показывается с замком и без галочки.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row { pub key: &'static str, pub checked: bool, pub locked: bool, pub hint: &'static str }
 
 /// Свои программы чистятся всегда; остальное — только через службу и только администратором.
 pub fn area_rows(mut areas: Areas, service_ok: bool, admin: bool) -> Vec<Row> {
     AREAS.iter().map(|(key, ..)| {
-        let hint = if *key == "own_ws" { "" } else if !service_ok { "Нужна служба — установите её в разделе «Автоочистка»" } else if !admin { "Только для администратора" } else { "" };
+        let hint = if *key == "own_ws" { "" } else if !service_ok { "Нужна служба — установите её в настройках" } else if !admin { "Только для администратора" } else { "" };
         Row { key, checked: *slot(&mut areas, key) && hint.is_empty(), locked: !hint.is_empty(), hint }
     }).collect()
 }
@@ -114,19 +112,24 @@ fn area_model(areas: Areas, service_ok: bool, admin: bool) -> ModelRc<AreaRow> {
 fn preset_index(a: &Areas) -> i32 { match a.preset() { Preset::Quick => 0, Preset::Deep => 1, Preset::Custom => 2 } }
 
 thread_local! {
-    static WIN: RefCell<Option<SettingsWindow>> = const { RefCell::new(None) };
-    /// Служба: (состояние, служба считает нас админом) — как в поп-апе.
-    static SVC: std::cell::Cell<(i32, bool)> = const { std::cell::Cell::new((0, false)) };
+    static WIN: RefCell<Option<MainWindow>> = const { RefCell::new(None) };
+    /// Фокус у окна: (сейчас, когда потеряло). Щелчок по значку сначала забирает фокус, а потом приходит сам.
+    static FOCUS: Cell<(bool, Option<Instant>)> = const { Cell::new((false, None)) };
+    /// Программы на главной по порядку (ключи) — чтобы строки не прыгали под мышью и после «Поджать».
+    static SHOWN: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
+    /// Служба: (состояние, служба считает нас админом).
+    static SVC: Cell<(i32, bool)> = const { Cell::new((0, false)) };
     /// правила, по которым сейчас чистит служба (как она их прислала); None — не знаем
     static SVC_CFG: RefCell<Option<ServiceConfig>> = const { RefCell::new(None) };
     /// найденное обновление: с exe и SHA-256 из GitHub — иначе не предлагаем
     static PENDING: RefCell<Option<update::Release>> = const { RefCell::new(None) };
+    static NOTE: RefCell<String> = const { RefCell::new(String::new()) };
     static UPDATE_STATUS: RefCell<String> = const { RefCell::new(String::new()) };
-    /// «Процессы»: столбец сортировки (0 — имя, 1 — всего, 2 — в ОЗУ, 3 — в подкачке), по возрастанию; строка поиска
-    static SORT: std::cell::Cell<(i32, bool)> = const { std::cell::Cell::new((1, false)) };
+    /// «Все программы»: порядок (0 — имя, 1 — всего, 2 — в ОЗУ, 3 — в подкачке), по возрастанию; строка поиска
+    static SORT: Cell<(i32, bool)> = const { Cell::new((2, false)) };
     static FILTER: RefCell<String> = const { RefCell::new(String::new()) };
     /// чип над списком: 0 — все, 1 — тяжёлые, 2 — браузеры, 3 — свёрнутые
-    static CHIP: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+    static CHIP: Cell<i32> = const { Cell::new(0) };
     /// раскрытые программы (ключ — имя exe строчными)
     static OPEN: RefCell<std::collections::HashSet<String>> = RefCell::new(Default::default());
 }
@@ -134,20 +137,20 @@ thread_local! {
 /// «Тяжёлая» программа — от 500 МБ своей памяти.
 const HEAVY: u64 = 500 * 1024 * 1024;
 
-/// Список «Процессов» по программам: чип, поиск по имени, сортировка, первые 40.
+/// «Все программы»: чип, поиск по имени файла и названию, сортировка, первые 40.
 /// `windows` — (pid со свёрнутыми окнами, pid с открытыми): свёрнутая — есть свёрнутое окно и нет открытых.
 pub fn proc_list(v: &[procs::Proc], filter: &str, chip: i32, key: i32, asc: bool,
     windows: &(std::collections::HashSet<u32>, std::collections::HashSet<u32>)) -> Vec<procs::Group> {
     let f = filter.trim().to_lowercase();
     let mut g = procs::groups(v);
-    g.retain(|g| (f.is_empty() || g.key.contains(&f)) && match chip {
+    g.retain(|g| (f.is_empty() || g.key.contains(&f) || frame::proc_name(&g.name, &g.path).to_lowercase().contains(&f)) && match chip {
         1 => g.private >= HEAVY,
         2 => procs::is_browser(&g.key),
         3 => g.procs.iter().any(|p| windows.0.contains(&p.pid)) && !g.procs.iter().any(|p| windows.1.contains(&p.pid)),
         _ => true,
     });
     match key {
-        0 => g.sort_by_key(|g| g.key.clone()),
+        0 => g.sort_by_cached_key(|g| frame::proc_name(&g.name, &g.path).to_lowercase()),
         2 => g.sort_by_key(|g| g.ws),
         3 => g.sort_by_key(|g| g.swapped()),
         _ => g.sort_by_key(|g| g.private),
@@ -169,68 +172,91 @@ pub fn processes(n: usize) -> String {
     format!("{n} {w}")
 }
 
-fn win() -> Option<SettingsWindow> { WIN.with(|w| w.borrow().as_ref().map(|w| w.clone_strong())) }
-
-/// Тёмный заголовок окна и подложка Mica (Windows 11; на 10 атрибутов нет — false).
-fn chrome(w: &slint::Window, dark: bool) -> bool {
-    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
-    let h = crate::popup::hwnd_of(w);
-    if h == 0 { return false; }
-    let (dark, mica) = (dark as i32, 2i32);
-    // SAFETY: hwnd живой; DWMWA_USE_IMMERSIVE_DARK_MODE = 20, DWMWA_SYSTEMBACKDROP_TYPE = 38 (2 — Mica), значения по 4 байта
-    unsafe {
-        DwmSetWindowAttribute(h as _, 20, (&dark as *const i32).cast(), 4);
-        DwmSetWindowAttribute(h as _, 38, (&mica as *const i32).cast(), 4) == 0
+/// Самые большие программы для главной. `held` — прежние строки, если менять порядок сейчас нельзя.
+pub fn top(mut g: Vec<procs::Group>, held: Option<&[String]>) -> Vec<procs::Group> {
+    g.sort_by_key(|g| std::cmp::Reverse(g.ws));
+    if let Some(keys) = held {
+        // прежние — на своих местах, на место закрытых — следующие по размеру
+        let place = |g: &procs::Group| keys.iter().position(|k| *k == g.key).unwrap_or(usize::MAX);
+        g.sort_by_key(place);
     }
+    g.truncate(TOP);
+    g
 }
 
-pub fn open(app: &Shared, section: Section) {
+/// Щелчок по значку: окно на виду — закрыть, иначе открыть или поднять. `lost` — сколько назад оно потеряло фокус.
+fn click_closes(focused: bool, lost: Option<Duration>, minimized: bool) -> bool {
+    !minimized && (focused || lost.is_some_and(|t| t < Duration::from_millis(400)))
+}
+
+fn win() -> Option<MainWindow> { WIN.with(|w| w.borrow().as_ref().map(|w| w.clone_strong())) }
+
+/// Окно открыто и не свёрнуто.
+pub fn is_visible() -> bool { win().is_some_and(|w| !w.window().is_minimized()) }
+
+pub fn toggle(app: &Shared) {
+    let Some(w) = win() else { return open(app, Page::Main) };
+    let (focused, lost) = FOCUS.with(Cell::get);
+    if click_closes(focused, lost.map(|t| t.elapsed()), w.window().is_minimized()) { return close(); }
+    w.window().set_minimized(false);
+    frame::to_front(w.window());
+}
+
+/// Новое окно — у значка в трее; открытое остаётся, где его оставили.
+pub fn open(app: &Shared, page: Page) {
     let w = match win() {
         Some(w) => w,
         None => {
-            let Ok(w) = SettingsWindow::new() else { return };
+            let icon = crate::tray::icon_rect().unwrap_or_else(frame::cursor);
+            let (work, scale) = frame::monitor_at(&icon);
+            let height = SIZE.1.min(((work.bottom - work.top) as f32 / scale) - 24.0).max(320.0);
+            let size = ((SIZE.0 * scale).round() as i32, (height * scale).round() as i32);
+            let pos = trayicon::place(icon, work, size);
+            frame::place_next(pos, size, true);
+            let w = match MainWindow::new() { Ok(w) => w, Err(e) => return rustyram::applog::log(&format!("окно: {e}")) };
+            w.set_fit_height(height);
             wire(app, &w);
             WIN.with(|c| *c.borrow_mut() = Some(w.clone_strong()));
             SVC.with(|s| s.set((0, false)));
+            FOCUS.with(|f| f.set((false, None)));
+            NOTE.with(|n| n.borrow_mut().clear());
             w
         }
     };
-    let dark = winsys::system_dark();
-    w.global::<Theme>().set_dark(dark);
     w.global::<Theme>().set_win10(winsys::is_win10());
-    w.global::<Theme>().set_shield(crate::popup::shield());
-    match section {
-        Section::About => { w.set_page(Section::Settings as i32); w.global::<Cfg>().set_settings_tab(2); }
-        s => w.set_page(s as i32),
-    }
+    w.global::<Theme>().set_shield(frame::shield());
+    w.global::<Cfg>().set_page(page);
     fill(app, &w);
     check_service();
     let _ = w.show();
-    crate::appearance::fit(&w);
-    w.set_mica(chrome(w.window(), w.global::<Theme>().get_dark()));
+    frame::round(w.window());
     w.window().set_minimized(false);
-    // SAFETY: своё окно; право на передний план даёт клик по трею
-    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(crate::popup::hwnd_of(w.window()) as _) };
+    frame::to_front(w.window());
 }
 
 fn close() {
     let Some(w) = WIN.with(|w| w.borrow_mut().take()) else { return };
     let _ = w.hide();
-    drop(w);
-    crate::popup::trim_self_later();
+    // уничтожать окно изнутри его же обработчика нельзя — следующим кругом цикла событий
+    slint::Timer::single_shot(Duration::ZERO, move || drop(w));
+    frame::trim_self_later();
 }
 
 /// Колбэки окна. Каждый берёт `App` из `APP`, чтобы окно не держало его сильной ссылкой.
-fn wire(app: &Shared, w: &SettingsWindow) {
+fn wire(app: &Shared, w: &MainWindow) {
+    use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
     let with_app = |f: fn(&Shared)| move || app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { f(a) });
-    w.window().on_close_requested(|| {
-        // уничтожать окно изнутри его же обработчика нельзя — следующим кругом цикла событий
-        slint::Timer::single_shot(std::time::Duration::ZERO, close);
-        slint::CloseRequestResponse::HideWindow
+    w.window().on_close_requested(|| { close(); slint::CloseRequestResponse::HideWindow });
+    w.window().on_winit_window_event(|_, e| {
+        if let WindowEvent::Focused(on) = e { FOCUS.with(|f| f.set((*on, (!on).then(Instant::now)))); }
+        EventResult::Propagate
     });
     let a = app.clone();
-    w.on_page_changed(move |_| { if let Some(w) = win() { fill(&a, &w); } });
     let cfg = w.global::<Cfg>();
+    cfg.on_page_changed(move || { if let Some(w) = win() { fill(&a, &w); } });
+    cfg.on_close(close);
+    cfg.on_minimize(|| if let Some(w) = win() { w.window().set_minimized(true); });
+    cfg.on_drag(|| if let Some(w) = win() { let _ = w.window().with_winit_window(|w| w.drag_window()); });
     cfg.on_sort_procs(|key| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() {
         // тот же столбец — обратный порядок; новый: имя по алфавиту, числа — от больших
         SORT.with(|s| { let (k, asc) = s.get(); s.set(if k == key { (key, !asc) } else { (key, key == 0) }); });
@@ -305,7 +331,6 @@ fn wire(app: &Shared, w: &SettingsWindow) {
     }));
     cfg.on_hotkey_clear(|| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { set_hotkey(a, String::new()) }));
     cfg.on_install(|| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { elevated(app::install_service_arg(a)) }));
-    cfg.on_uninstall(|| elevated("--uninstall-service".into()));
     cfg.on_start_service(|| elevated("--restart-service".into()));
     cfg.on_open_log(|| {
         let p = rustyram::service::install::log_path();
@@ -361,12 +386,11 @@ fn push_rules(app: &Shared) {
 
 pub(crate) fn save_and_fill(app: &Shared) {
     let _ = app.borrow().settings.save();
-    if let Some(w) = win() { fill(app, &w); w.set_mica(chrome(w.window(),w.global::<Theme>().get_dark())); }
-    crate::popup::refresh(app);
+    if let Some(w) = win() { fill(app, &w); }
 }
 
 /// Всё из настроек — в окно.
-fn fill(app: &Shared, w: &SettingsWindow) {
+fn fill(app: &Shared, w: &MainWindow) {
     let cfg = w.global::<Cfg>();
     let s = app.borrow().settings.clone();
     crate::appearance::apply(w.global::<Theme>(), s.appearance);
@@ -380,7 +404,7 @@ fn fill(app: &Shared, w: &SettingsWindow) {
     cfg.set_admin_start(s.admin_start);
     cfg.set_preset(preset_index(&s.areas));
     let est = s.est_mb[preset_index(&s.areas) as usize];
-    cfg.set_estimate(if est > 0 { format!("~{}", crate::popup::fmt_size(est * 1024 * 1024)) } else { String::new() }.into());
+    cfg.set_estimate(if est > 0 { format!("~{}", frame::fmt_size(est * 1024 * 1024)) } else { String::new() }.into());
     cfg.set_battery(s.auto.pause_on_battery);
     cfg.set_threshold(if s.auto.enabled && s.auto.threshold_on { s.auto.threshold_pct as i32 } else { 0 });
     cfg.set_last_threshold(s.auto.threshold_pct as i32);
@@ -401,68 +425,126 @@ fn fill(app: &Shared, w: &SettingsWindow) {
     refresh(app);
 }
 
+/// Занято и свободно из `total` — для полосы и подписей под ней.
+fn usage(used: u64, total: u64) -> Usage {
+    let share = if total == 0 { 0.0 } else { used as f32 / total as f32 };
+    Usage {
+        text: format!("{} из {}\u{a0}ГБ", trayicon::gb(used), trayicon::gb(total)).into(), free: frame::fmt_size(total.saturating_sub(used)).into(),
+        share, pct: (share * 100.0).round() as i32,
+    }
+}
+
+/// Память, подкачка и кэш — в окно. Подкачка выключена — её строки нет.
+fn show_memory(cfg: &Cfg, st: &mem::Status) {
+    cfg.set_ram(usage(st.used(), st.total));
+    cfg.set_has_swap(st.swap_total > 0);
+    cfg.set_swap(usage(st.swap, st.swap_total));
+    cfg.set_commit(usage(st.commit, st.commit_limit));
+    // у кэша своего предела нет: доля — от всей памяти
+    cfg.set_cache(Usage { text: frame::fmt_size(st.cache).into(), free: "".into(), ..usage(st.cache, st.total) });
+}
+
+/// Обновить строки на месте: замена всей модели пересоздала бы их и сбросила подсветку под мышью.
+fn sync(old: ModelRc<ProcItem>, rows: Vec<ProcItem>) -> ModelRc<ProcItem> {
+    if old.row_count() != rows.len() { return ModelRc::new(VecModel::from(rows)); }
+    for (i, r) in rows.into_iter().enumerate() { if old.row_data(i).as_ref() != Some(&r) { old.set_row_data(i, r); } }
+    old
+}
+
+/// Строка программы целиком.
+fn item(a: &app::App, g: &procs::Group, expanded: bool) -> ProcItem {
+    let first = g.procs[0].pid;
+    let (badge, badge_ok) = a.badge(first);
+    ProcItem {
+        pid: first as i32, key: g.key.as_str().into(), name: frame::proc_name(&g.name, &g.path).into(), count: g.procs.len() as i32, child: false, expanded,
+        excluded: a.settings.exclude.contains(&g.key),
+        leak: g.procs.iter().any(|p| a.leaks.contains(&p.pid)),
+        mb: frame::fmt_size(g.private).into(), ws: frame::fmt_size(g.ws).into(), swap: frame::fmt_size(g.swapped()).into(),
+        badge: badge.into(), badge_ok, icon: frame::proc_icon(&g.path),
+    }
+}
+
+/// Строка одного процесса раскрытой программы.
+fn child(a: &app::App, g: &procs::Group, p: &procs::Proc) -> ProcItem {
+    let (badge, badge_ok) = a.badge(p.pid);
+    ProcItem {
+        pid: p.pid as i32, key: g.key.as_str().into(), name: format!("PID {}", p.pid).into(), count: 1, child: true, expanded: false,
+        excluded: false, leak: a.leaks.contains(&p.pid),
+        mb: frame::fmt_size(p.private).into(), ws: frame::fmt_size(p.ws).into(), swap: frame::fmt_size(p.swapped()).into(),
+        badge: badge.into(), badge_ok, icon: Default::default(),
+    }
+}
+
 /// Живые цифры: раз в тик трея, пока окно открыто.
 pub fn refresh(app: &Shared) {
     let Some(w) = win() else { return };
     let cfg = w.global::<Cfg>();
     let st = mem::status();
     let a = app.borrow();
-    let share = |a: u64, b: u64| if b == 0 { 0.0 } else { a as f32 / b as f32 };
-    cfg.set_ram(share(st.used(), st.total));
-    cfg.set_ram_text(format!("{} из {} ГБ", trayicon::gb(st.used()), trayicon::gb(st.total)).into());
-    cfg.set_commit_text(format!("{} из {} ГБ", trayicon::gb(st.commit), trayicon::gb(st.commit_limit)).into());
-    cfg.set_cache_text(format!("{} ГБ", trayicon::gb(st.cache)).into());
-    cfg.set_swap_text(if st.swap_total == 0 { "выключен".into() } else { format!("{} из {} ГБ", trayicon::gb(st.swap), trayicon::gb(st.swap_total)).into() });
+    show_memory(&cfg, &st);
+    cfg.set_level(match trayicon::level(st.load_pct, a.settings.warn_pct, a.settings.danger_pct) {
+        trayicon::Level::Normal => 0, trayicon::Level::Warn => 1, trayicon::Level::Danger => 2,
+    });
     let mb = a.settings.freed_total_mb;
-    cfg.set_freed_text(if mb >= 10 * 1024 { format!("{} ГБ", mb / 1024) } else { format!("{mb} МБ") }.into());
+    cfg.set_freed_text(if mb >= 10 * 1024 { format!("{}\u{a0}ГБ", mb / 1024) } else { frame::fmt_mb(mb * 1024 * 1024) }.into());
     cfg.set_busy(a.busy);
     let (freed, ago) = a.last_clean_text();
     cfg.set_last_freed(freed.into());
     cfg.set_last_ago(ago.into());
-    if w.get_page() == Section::Overview as i32 {
-        cfg.set_map(crate::map::update(cfg.get_map(), &procs::groups(&procs::own()), &st, MAP_ASPECT, 14, Some(&a)));
-    }
-    let (line, area) = rustyram::history::graph_path(&a.hist.values(), a.hist.cap(), 308.0, 64.0);
-    cfg.set_line(line.into());
-    cfg.set_area(area.into());
-    cfg.set_times(ModelRc::new(VecModel::from(chart_times(winsys::local_minutes()))));
-    if w.get_page() == Section::Processes as i32 {
-        let (key, asc) = SORT.with(std::cell::Cell::get);
-        let chip = CHIP.with(std::cell::Cell::get);
-        let windows = if chip == 3 { procs::window_pids() } else { Default::default() };
-        let list = FILTER.with(|f| proc_list(&procs::own(), &f.borrow(), chip, key, asc, &windows));
-        let in_ram: u64 = list.iter().map(|g| g.ws).sum();
-        let n: usize = list.iter().map(|g| g.procs.len()).sum();
-        cfg.set_proc_sort(key);
-        cfg.set_proc_asc(asc);
-        cfg.set_chip(chip);
-        cfg.set_proc_footer(format!("Программ: {}, {}, в ОЗУ у них {}", list.len(), processes(n), crate::popup::fmt_size(in_ram)).into());
-        let open = OPEN.with(|o| o.borrow().clone());
-        let mut items: Vec<ProcItem> = vec![];
-        for g in list {
-            let first = g.procs[0].pid;
-            let (badge, badge_ok) = a.badge(first);
-            let expanded = g.procs.len() > 1 && open.contains(&g.key);
-            items.push(ProcItem {
-                pid: first as i32, key: g.key.as_str().into(), name: crate::map::short(&g.name).into(), count: g.procs.len() as i32, child: false, expanded,
-                excluded: a.settings.exclude.contains(&g.key),
-                leak: g.procs.iter().any(|p| a.leaks.contains(&p.pid)),
-                mb: crate::popup::fmt_size(g.private).into(), ws: crate::popup::fmt_size(g.ws).into(), swap: crate::popup::fmt_size(g.swapped()).into(),
-                badge: badge.into(), badge_ok, icon: crate::popup::proc_icon(&g.path),
+    let (svc, admin) = SVC.with(Cell::get);
+    let note = NOTE.with(|n| n.borrow().clone());
+    cfg.set_clean_note(if !note.is_empty() { note } else { hint(svc, admin, a.settings.areas.needs_service() && !winsys::is_elevated()).to_string() }.into());
+    match cfg.get_page() {
+        Page::Main => {
+            let list = SHOWN.with(|s| {
+                let mut s = s.borrow_mut();
+                let g = procs::groups(&procs::own());
+                let marked = g.iter().any(|g| s.contains(&g.key) && !a.badge(g.procs[0].pid).0.is_empty());
+                let list = top(g, (marked || cfg.get_top_hover()).then_some(s.as_slice()));
+                *s = list.iter().map(|g| g.key.clone()).collect();
+                list
             });
-            if expanded {
-                for p in &g.procs {
-                    let (badge, badge_ok) = a.badge(p.pid);
-                    items.push(ProcItem {
-                        pid: p.pid as i32, key: g.key.as_str().into(), name: format!("{}, PID {}", crate::map::short(&g.name), p.pid).into(), count: 1, child: true, expanded: false,
-                        excluded: false, leak: a.leaks.contains(&p.pid),
-                        mb: crate::popup::fmt_size(p.private).into(), ws: crate::popup::fmt_size(p.ws).into(), swap: crate::popup::fmt_size(p.swapped()).into(),
-                        badge: badge.into(), badge_ok, icon: Default::default(),
-                    });
-                }
-            }
+            cfg.set_top(sync(cfg.get_top(), list.iter().map(|g| item(&a, g, false)).collect()));
         }
-        cfg.set_procs(ModelRc::new(VecModel::from(items)));
+        Page::Memory => {
+            let (line, area) = rustyram::history::graph_path(&a.hist.values(), a.hist.cap(), 308.0, 64.0);
+            cfg.set_line(line.into());
+            cfg.set_area(area.into());
+            cfg.set_times(ModelRc::new(VecModel::from(chart_times(winsys::local_minutes()))));
+        }
+        Page::Programs => {
+            let (key, asc) = SORT.with(Cell::get);
+            let chip = CHIP.with(Cell::get);
+            let windows = if chip == 3 { procs::window_pids() } else { Default::default() };
+            let list = FILTER.with(|f| proc_list(&procs::own(), &f.borrow(), chip, key, asc, &windows));
+            let in_ram: u64 = list.iter().map(|g| g.ws).sum();
+            let n: usize = list.iter().map(|g| g.procs.len()).sum();
+            cfg.set_proc_sort(key);
+            cfg.set_proc_asc(asc);
+            cfg.set_chip(chip);
+            cfg.set_proc_footer(format!("Программ: {}, {}, в памяти {}", list.len(), processes(n), frame::fmt_size(in_ram)).into());
+            let rows = OPEN.with(|o| {
+                let open = o.borrow();
+                list.iter().flat_map(|g| {
+                    let expanded = g.procs.len() > 1 && open.contains(&g.key);
+                    let children = if expanded { g.procs.as_slice() } else { &[] };
+                    std::iter::once(item(&a, g, expanded)).chain(children.iter().map(|p| child(&a, g, p))).collect::<Vec<_>>()
+                }).collect()
+            });
+            cfg.set_procs(sync(cfg.get_procs(), rows));
+        }
+        _ => {}
+    }
+}
+
+/// Подсказка вместо пояснения к режиму: что будет почищено при нынешней службе и правах.
+fn hint(svc: i32, admin: bool, needs_service: bool) -> &'static str {
+    match (svc, needs_service) {
+        (2 | 4 | 7, true) => "Без службы очищаются только ваши программы",
+        (3, _) => "Служба устарела — обновите её",
+        (6, _) => "Служба новее программы — обновите программу",
+        (1, true) if !admin => "Системную память чистит служба сама, вручную — администратор",
+        _ => "",
     }
 }
 
@@ -475,7 +557,7 @@ pub fn chart_times(now_min: u32) -> Vec<slint::SharedString> {
 }
 
 /// Значок трея, как он будет выглядеть на тёмной и светлой панели задач (настоящие пиксели, 32 × 32).
-fn tray_previews(w: &SettingsWindow, ap: rustyram::settings::Appearance) {
+fn tray_previews(w: &MainWindow, ap: rustyram::settings::Appearance) {
     let ap = ap.clamped();
     let look = trayicon::Look { logo: ap.tray == 0, frame: ap.tray_frame, spark: false };
     let img = |light: bool| {
@@ -488,15 +570,13 @@ fn tray_previews(w: &SettingsWindow, ap: rustyram::settings::Appearance) {
     t.set_tray_on_light(img(true));
 }
 
-/// Только «Очищаю…» на кнопке «Обзора» — сразу по нажатию, остальное догонит тик.
+/// Только «Очистка…» на кнопке — сразу по нажатию, остальное догонит тик.
 pub fn set_busy(busy: bool) {
     if let Some(w) = win() { w.global::<Cfg>().set_busy(busy); }
 }
 
-/// Замечание к очистке (без службы, нет прав) — под итогом на «Обзоре».
-pub fn cleaned(text: String) {
-    if let Some(w) = win() { w.global::<Cfg>().set_clean_note(text.into()); }
-}
+/// Замечание к очистке (без службы, нет прав) — под кнопкой, пока окно открыто.
+pub fn cleaned(text: String) { NOTE.with(|n| *n.borrow_mut() = text); }
 
 /// Окно → настройки: прочитать, проверить, сохранить, применить.
 fn read_back(app: &Shared) {
@@ -527,9 +607,7 @@ fn check_service() {
         let _ = slint::invoke_from_event_loop(move || {
             SVC.with(|c| c.set((svc, admin)));
             let Some(w) = win() else { return };
-            let c = w.global::<Cfg>();
             SVC_CFG.with(|c| *c.borrow_mut() = cfg);
-            let _ = c;
             app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { fill(a, &w) });
         });
     });
@@ -591,7 +669,7 @@ pub fn check_updates() {
 
 /// Тихо через минуту после старта: нашлось — одно уведомление, ошибки сети молча.
 pub fn check_updates_quietly() {
-    slint::Timer::single_shot(std::time::Duration::from_secs(60), || {
+    slint::Timer::single_shot(Duration::from_secs(60), || {
         std::thread::spawn(|| {
             let Ok(Some(r)) = update::latest() else { return };
             if !update::is_newer(&r.version, env!("CARGO_PKG_VERSION")) { return; }
@@ -645,67 +723,204 @@ fn apply_update() {
 mod tests {
     use super::*;
 
-    /// Все разделы рисуются в обеих темах; кадры — в target/settings-*.bmp.
+    const SHOTS: [(&str, Page, u32); 8] = [("main", Page::Main, 690), ("programs", Page::Programs, 690), ("settings", Page::Settings, 1500), ("areas", Page::Areas, 690),
+        ("memory", Page::Memory, 690), ("about", Page::About, 690), ("small", Page::Main, 480), ("noswap", Page::Main, 690)];
+
+    /// Окно с правдоподобным содержимым — для снимков и проверок щелчков.
+    fn sample(dark: bool) -> MainWindow {
+        const MB: u64 = 1 << 20;
+        let w = MainWindow::new().unwrap();
+        let t = w.global::<Theme>();
+        t.set_dark(dark);
+        // в тесте время не идёт: без анимации переходы не доиграли бы
+        t.set_motion(false);
+        t.set_win10(winsys::is_win10());
+        t.set_shield(frame::shield());
+        let c = w.global::<Cfg>();
+        c.set_version("0.5.0".into());
+        show_memory(&c, &mem::Status { total: 15667 * MB, avail: 4915 * MB, load_pct: 69, commit: 14540 * MB, commit_limit: 32256 * MB, cache: 2253 * MB, swap: 1126 * MB, swap_total: 3994 * MB });
+        let mut ring = rustyram::history::Ring::new(1800);
+        for i in 0..1800 { ring.push((60.0 + 15.0 * (i as f32 / 120.0).sin()) as u8); }
+        let (line, area) = rustyram::history::graph_path(&ring.values(), 1800, 308.0, 64.0);
+        c.set_line(line.into()); c.set_area(area.into());
+        c.set_times(ModelRc::new(VecModel::from(chart_times(15 * 60 + 50))));
+        let windir = std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into());
+        let row = |name: &str, count, mb: u64, exe: &str| ProcItem {
+            pid: 1, key: name.to_lowercase().into(), name: name.into(), count, ws: frame::fmt_size(mb * MB).into(), mb: frame::fmt_size(mb * 2 * MB).into(), swap: frame::fmt_size(mb * MB).into(),
+            badge_ok: true, icon: frame::proc_icon(&std::path::Path::new(&windir).join(exe).to_string_lossy()), ..Default::default()
+        };
+        let edge = row("Microsoft Edge", 9, 1945, r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe");
+        let files = row("Проводник", 6, 969, "explorer.exe");
+        let shell = ProcItem { badge: "−640\u{a0}МБ".into(), ..row("Windows PowerShell", 1, 489, r"System32\WindowsPowerShell\v1.0\powershell.exe") };
+        let rdp = ProcItem { leak: true, excluded: true, ..row("Подключение к удалённому рабочему столу", 12, 453, "нет.exe") };
+        let note = row("Блокнот", 1, 435, "notepad.exe");
+        c.set_top(ModelRc::new(VecModel::from(vec![edge.clone(), files.clone(), shell.clone(), rdp.clone(), note.clone()])));
+        let pid = |p: u32, mb| ProcItem { child: true, name: format!("PID {p}").into(), ..row("edge", 1, mb, "") };
+        c.set_procs(ModelRc::new(VecModel::from(vec![ProcItem { expanded: true, ..edge }, pid(1204, 1200), pid(9812, 745), files, shell, rdp, note])));
+        c.set_proc_footer("Программ: 5, 29 процессов, в памяти 4,2 ГБ".into());
+        c.set_areas(area_model(Areas { all_ws: true, ..Areas::deep() }, true, true));
+        c.set_picks(picks(Auto::default()));
+        c.set_hotkey("Ctrl+F1".into());
+        c.set_last_freed("2,4 ГБ".into()); c.set_last_ago("5 мин назад".into());
+        c.set_admin_member(true);
+        c.set_svc(1); c.set_svc_log(r"C:\ProgramData\RustyRAM\service.log".into());
+        c.set_estimate("~1,8 ГБ".into()); c.set_freed_text("17 ГБ".into()); c.set_threshold(90); c.set_battery(true); c.set_fullscreen(true); c.set_autostart(true);
+        tray_previews(&w, rustyram::settings::Appearance::default());
+        w
+    }
+
+    /// Все страницы рисуются в обеих темах; кадры — в target/win-*.bmp.
     #[test]
     fn pages_render() {
         crate::test_ui::init();
         for dark in [false, true] {
-            let w = SettingsWindow::new().unwrap();
-            w.global::<Theme>().set_dark(dark);
-            // в тесте время не идёт: без анимации страница не проявилась бы
-            w.global::<Theme>().set_motion(false);
-            w.window().set_size(slint::PhysicalSize::new(1040, 740));
+            let w = sample(dark);
             let c = w.global::<Cfg>();
-            c.set_version("0.1.0".into());
-            c.set_ram(0.63); c.set_ram_text("10,1 из 16 ГБ".into()); c.set_map(crate::map::sample(MAP_ASPECT, 14));
-            c.set_proc_footer("Программ: 2, 13 процессов, в ОЗУ у них 1,2 ГБ".into());
-            let mut ring = rustyram::history::Ring::new(1800);
-            for i in 0..1800 { ring.push((60.0 + 15.0 * (i as f32 / 120.0).sin()) as u8); }
-            let (line, area) = rustyram::history::graph_path(&ring.values(), 1800, 308.0, 64.0);
-            c.set_line(line.into()); c.set_area(area.into());
-            c.set_times(ModelRc::new(VecModel::from(chart_times(15 * 60 + 50))));
-            c.set_commit_text("14,2 из 31,5 ГБ".into());
-            c.set_cache_text("4,3 ГБ".into()); c.set_swap_text("1,1 из 3,9 ГБ".into()); c.set_freed_text("2 345 МБ".into());
-            c.set_procs(ModelRc::new(VecModel::from(vec![
-                ProcItem { pid: 1, key: "firefox.exe".into(), name: "firefox".into(), count: 12, child: false, expanded: true, excluded: false, mb: "2,3 ГБ".into(), ws: "1,1 ГБ".into(), swap: "1,2 ГБ".into(), leak: true, badge: "".into(), badge_ok: true, icon: crate::popup::proc_icon(&(std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into()) + r"\explorer.exe")) },
-                ProcItem { pid: 1, key: "firefox.exe".into(), name: "firefox, PID 1".into(), count: 1, child: true, expanded: false, excluded: false, mb: "1,4 ГБ".into(), ws: "700 МБ".into(), swap: "700 МБ".into(), leak: false, badge: "".into(), badge_ok: true, icon: Default::default() },
-                ProcItem { pid: 2, key: "telegram.exe".into(), name: "Telegram".into(), count: 1, child: false, expanded: false, excluded: true, mb: "812 МБ".into(), ws: "96 МБ".into(), swap: "716 МБ".into(), leak: false, badge: "−640 МБ".into(), badge_ok: true, icon: Default::default() },
-            ])));
-            c.set_areas(area_model(Areas { all_ws: true, ..Areas::deep() }, true, true));
-            c.set_picks(picks(Auto::default()));
-            c.set_hotkey("Ctrl+F1".into());
-            c.set_last_freed("2,4 ГБ".into()); c.set_last_ago("только что".into());
-            w.global::<Theme>().set_shield(crate::popup::shield());
-            c.set_admin_member(true);
-            c.set_svc(1); c.set_svc_dirty(true); c.set_svc_log(r"C:\ProgramData\RustyRAM\service.log".into());
-            c.set_estimate("~1,8 ГБ".into()); c.set_freed_text("2 345 МБ".into()); c.set_threshold(85); c.set_battery(true);
-            tray_previews(&w, rustyram::settings::Appearance::default());
             w.show().unwrap();
-            // страницы 0–3 (первая — целиком по высоте), «Настройки» — по вкладкам; 6 и 7 — маленький экран
-            for (shot, page, tab, (sw, sh)) in [(0, 0, 0, (1040, 1300)), (1, 1, 0, (1040, 740)), (2, 2, 0, (1040, 800)), (3, 3, 0, (1040, 740)), (4, 3, 1, (1040, 740)), (5, 3, 2, (1040, 740)), (6, 0, 0, (640, 480)), (7, 2, 0, (640, 900)), (8, 0, 0, (1040, 740))] {
-                w.window().set_size(slint::PhysicalSize::new(sw, sh));
-                w.set_fit_width(sw as f32);
-                w.set_fit_height(sh as f32);
-                w.set_page(page);
-                c.set_settings_tab(tab);
-                let page = shot;
-                if shot == 8 {
-                    // щелчок по самому большому куску карты: он выбран, под картой — его действия
-                    let before = crate::test_ui::render(sw, sh);
-                    let position = slint::LogicalPosition::new(100.0, 260.0);
-                    w.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
-                    w.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button: slint::platform::PointerEventButton::Left });
-                    w.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button: slint::platform::PointerEventButton::Left });
-                    let after = crate::test_ui::render(sw, sh);
-                    let row = |px: &[[u8; 4]]| px[478 * sw as usize..500 * sw as usize].to_vec();
-                    assert_ne!(row(&before), row(&after), "щелчок по карте ничего не показал");
-                }
-                let px = crate::test_ui::render(sw, sh);
-                let bg = px[10];
-                assert!(px.iter().filter(|p| **p != bg).count() > 5000, "страница {page} почти пустая");
-                crate::test_ui::save_bmp(&format!("{}/target/settings-{page}-{}.bmp", env!("CARGO_MANIFEST_DIR"), if dark { "dark" } else { "light" }), sw, sh, &px);
+            for (name, page, h) in SHOTS {
+                if name == "noswap" { c.set_has_swap(false); c.set_svc(2); c.set_clean_note(hint(2, false, true).into()); }
+                w.set_fit_height(h as f32);
+                w.window().set_size(slint::PhysicalSize::new(400, h));
+                c.set_page(page);
+                let px = crate::test_ui::render(400, h);
+                assert_eq!([px[0][3], px[399][3], px[(h as usize - 1) * 400][3], px[h as usize * 400 - 1][3]], [0; 4], "{name}: углы окна прозрачные");
+                let bg = px[400 * 100 + 6];
+                assert!(px.iter().filter(|p| **p != bg).count() > 5000, "страница {name} почти пустая");
+                crate::test_ui::save_bmp(&format!("{}/target/win-{name}-{}.bmp", env!("CARGO_MANIFEST_DIR"), if dark { "dark" } else { "light" }), 400, h, &px);
             }
         }
+    }
+
+    /// Мышью: действия у строки программы видны только под мышью и попадают в ту программу; «Назад» возвращает откуда пришли.
+    #[test]
+    fn mouse_and_keys_work() {
+        use slint::platform::{Key, PointerEventButton::Left, WindowEvent::*};
+        crate::test_ui::init();
+        let w = sample(true);
+        let c = w.global::<Cfg>();
+        let got = std::rc::Rc::new(RefCell::new(vec![]));
+        let g = got.clone(); c.on_trim_group(move |k| g.borrow_mut().push(format!("trim {k}")));
+        let g = got.clone(); c.on_toggle_exclude(move |k| g.borrow_mut().push(format!("keep {k}")));
+        w.show().unwrap();
+        w.window().set_size(slint::PhysicalSize::new(400, 690));
+        let at = |x: f32, y: f32| slint::LogicalPosition::new(x, y);
+        let send = |e| w.window().dispatch_event(e);
+        let click = |x, y| { let position = at(x, y); send(PointerMoved { position }); crate::test_ui::render(400, 690); send(PointerPressed { position, button: Left }); send(PointerReleased { position, button: Left }); };
+        let before = crate::test_ui::render(400, 690);
+        // строка «Проводник» — вторая в списке; ищем её по подсветке
+        let y = (300..620).step_by(4).find(|y| { send(PointerMoved { position: at(60.0, *y as f32) }); c.get_top_hover() }).expect("строки программ не найдены") as f32 + 36.0 + 14.0;
+        send(PointerMoved { position: at(200.0, y) });
+        let hover = crate::test_ui::render(400, 690);
+        assert_ne!(before[y as usize * 400 + 60..y as usize * 400 + 340], hover[y as usize * 400 + 60..y as usize * 400 + 340], "под мышью появились действия");
+        crate::test_ui::save_bmp(&format!("{}/target/win-hover-dark.bmp", env!("CARGO_MANIFEST_DIR")), 400, 690, &hover);
+        for x in (190..330).step_by(10) { click(x as f32, y); }
+        let seen: std::collections::BTreeSet<String> = got.borrow().iter().cloned().collect();
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), ["keep проводник", "trim проводник"], "оба действия — для программы под мышью");
+        // шестерёнка → настройки → «Что чистить» → Esc возвращает в настройки → Esc на главную
+        click(400.0 - 92.0 - 26.0, 22.0);
+        assert_eq!(c.get_page(), Page::Settings);
+        c.invoke_go(Page::Areas);
+        let esc = || { send(KeyPressed { text: Key::Escape.into() }); send(KeyReleased { text: Key::Escape.into() }); };
+        esc();
+        assert_eq!(c.get_page(), Page::Settings);
+        esc();
+        assert_eq!(c.get_page(), Page::Main);
+        let closed = std::rc::Rc::new(Cell::new(false));
+        let f = closed.clone(); c.on_close(move || f.set(true));
+        esc();
+        assert!(closed.get(), "Esc на главной закрывает окно");
+    }
+
+    /// Окно и меню на живом экране: `cargo test --bin RustyRAM -- --ignored live` → target/live-*.bmp.
+    /// Настройки не трогает и ничего не чистит: только открывает, снимает и закрывает.
+    #[test]
+    #[ignore]
+    fn windows_live() {
+        use slint::winit_030::winit::{event_loop::EventLoop, platform::windows::EventLoopBuilderExtWindows};
+        let renderer = std::env::var("RENDERER").unwrap_or("femtovg".into());
+        let mut b = EventLoop::with_user_event();
+        b.with_any_thread(true);
+        slint::BackendSelector::new().with_winit_window_attributes_hook(frame::window_attributes).with_winit_event_loop_builder(b).renderer_name(renderer).select().unwrap();
+        let app = app::test_app();
+        let shot = |name: &str, h: isize, fill| crate::test_ui::grab_window(h, &format!("{}/target/live-{name}.bmp", env!("CARGO_MANIFEST_DIR")), fill);
+        const DARK: [u8; 3] = [0x12; 3];
+        const LIGHT: [u8; 3] = [0xfb; 3];
+        let theme = |a: &Shared, b: u8| a.borrow_mut().settings.appearance.brightness = b;
+        let me = || frame::hwnd_of(win().unwrap().window());
+        let go = |p| win().unwrap().global::<Cfg>().invoke_go(p);
+        // шаги по очереди: что сделать и через сколько мс — следующий
+        let a = app.clone();
+        let steps: Vec<(u64, Box<dyn Fn()>)> = vec![
+            (900, { let a = a.clone(); Box::new(move || { theme(&a, 1); open(&a, Page::Main); crate::test_ui::on_top(me()) }) }),
+            // раскрытый список порога: у него свои скруглённые углы
+            (400, Box::new(move || {
+                shot("main", me(), DARK);
+                let position = slint::LogicalPosition::new(170.0, 600.0);
+                let button = slint::platform::PointerEventButton::Left;
+                for e in [slint::platform::WindowEvent::PointerMoved { position }, slint::platform::WindowEvent::PointerPressed { position, button },
+                    slint::platform::WindowEvent::PointerReleased { position, button }] { win().unwrap().window().dispatch_event(e); }
+            })),
+            (300, Box::new(move || { shot("list", me(), DARK); win().unwrap().window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: slint::platform::Key::Escape.into() }) })),
+            (200, Box::new(move || go(Page::Programs))),
+            (400, Box::new(move || { shot("programs", me(), DARK); go(Page::Settings) })),
+            (400, Box::new(move || { shot("settings", me(), DARK); go(Page::Memory) })),
+            (400, { let a = a.clone(); Box::new(move || { shot("memory", me(), DARK); theme(&a, 2); open(&a, Page::Main) }) }),
+            // щелчок по значку при окне впереди закрывает его
+            (200, { let a = a.clone(); Box::new(move || { shot("main-light", me(), LIGHT); FOCUS.with(|f| f.set((true, None))); toggle(&a); assert!(win().is_none()) }) }),
+            (900, { let a = a.clone(); Box::new(move || { theme(&a, 1); crate::menu::show(&a) }) }),
+            (0, Box::new(move || { assert!(crate::menu::hwnd() != 0, "меню само закрылось"); shot("menu", crate::menu::hwnd(), [0x1f; 3]); slint::quit_event_loop().unwrap() })),
+        ];
+        // следующий шаг ставим после предыдущего: просроченные таймеры Slint выполняет подряд, без перерисовки между ними
+        thread_local!(static FAILED: Cell<bool> = const { Cell::new(false) });
+        fn run(mut steps: std::vec::IntoIter<(u64, Box<dyn Fn()>)>) {
+            let Some((wait, f)) = steps.next() else { return };
+            // сбой не оставляет окно висеть на экране: закрываем его и выходим из цикла, а падает тест уже после
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err() {
+                close();
+                crate::menu::close();
+                FAILED.set(true);
+                return slint::quit_event_loop().unwrap();
+            }
+            slint::Timer::single_shot(Duration::from_millis(wait), move || run(steps));
+        }
+        slint::Timer::single_shot(Duration::from_millis(50), move || run(steps.into_iter()));
+        slint::run_event_loop_until_quit().unwrap();
+        assert!(!FAILED.get(), "сбой в одном из шагов, текст выше");
+    }
+
+    #[test]
+    fn top_programs_hold_still() {
+        let g = |key: &str, ws| procs::Group { key: key.into(), name: key.into(), path: String::new(), procs: vec![], private: ws, ws };
+        let keys = |g: Vec<procs::Group>| g.into_iter().map(|g| g.key).collect::<Vec<_>>();
+        let now = || vec![g("a", 1), g("b", 5), g("c", 3), g("d", 9), g("e", 7), g("f", 8)];
+        assert_eq!(keys(top(now(), None)), ["d", "f", "e", "b", "c"], "от больших, пять штук");
+        let held = ["b", "a", "нет", "c"].map(String::from);
+        assert_eq!(keys(top(now(), Some(&held))), ["b", "a", "c", "d", "f"], "прежние на местах, дальше — по размеру");
+    }
+
+    #[test]
+    fn tray_click_toggles_window() {
+        let ms = Duration::from_millis;
+        assert!(click_closes(true, None, false), "окно впереди — закрыть");
+        assert!(click_closes(false, Some(ms(120)), false), "фокус забрал сам щелчок по значку");
+        assert!(!click_closes(false, Some(ms(5000)), false), "окно за другими — поднять, а не закрыть");
+        assert!(!click_closes(false, Some(ms(120)), true), "свёрнутое — развернуть");
+    }
+
+    #[test]
+    fn memory_numbers() {
+        let u = usage(3 << 30, 4 << 30);
+        assert_eq!((u.text.as_str(), u.free.as_str(), u.pct), ("3 из 4\u{a0}ГБ", "1\u{a0}ГБ", 75));
+        assert_eq!((usage(0, 0).pct, usage(0, 0).share), (0, 0.0), "подкачки нет — без деления на ноль");
+    }
+
+    #[test]
+    fn hint_by_service() {
+        assert_eq!(hint(2, false, true), "Без службы очищаются только ваши программы");
+        assert_eq!(hint(2, false, false), "");
+        assert_eq!(hint(1, true, true), "");
+        assert!(hint(1, false, true).contains("администратор"));
+        assert_eq!(hint(6, true, false), "Служба новее программы — обновите программу");
     }
 
     #[test]
