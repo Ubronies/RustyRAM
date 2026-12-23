@@ -102,11 +102,11 @@ pub fn fmt_size(bytes: u64) -> String {
     if bytes >= 1024 * MB { format!("{}\u{a0}ГБ", trayicon::gb(bytes)) } else { fmt_mb(bytes) }
 }
 
-/// Отметка у строки после «Поджать»: (текст, удалось).
+/// Отметка у строки после «Выгрузить лишнее»: (текст, удалось).
 pub fn trim_badge(freed: Option<u64>) -> (String, bool) {
     match freed {
         Some(b) if b >= MB => (format!("−{}", fmt_size(b)), true),
-        Some(_) => ("уже поджато".into(), true),
+        Some(_) => ("лишнего нет".into(), true),
         None => ("нет доступа".into(), false),
     }
 }
@@ -160,7 +160,7 @@ mod tests {
         assert_eq!(fmt_size(640 * MB), "640\u{a0}МБ");
         assert_eq!(fmt_size(2458 * MB), "2,4\u{a0}ГБ");
         assert_eq!(trim_badge(Some(640 * MB)), ("−640\u{a0}МБ".to_string(), true));
-        assert_eq!(trim_badge(Some(MB / 2)), ("уже поджато".to_string(), true));
+        assert_eq!(trim_badge(Some(MB / 2)), ("лишнего нет".to_string(), true));
         assert_eq!(trim_badge(None), ("нет доступа".to_string(), false));
         assert_eq!(ago(5), "только что");
         assert_eq!(ago(5 * 60 + 10), "5 мин назад");

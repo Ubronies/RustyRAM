@@ -48,6 +48,8 @@ impl Areas {
     }
     /// Отмечено хоть что-то, кроме своих процессов.
     pub fn needs_service(&self) -> bool { *self != Areas { own_ws: self.own_ws, ..Default::default() } }
+    /// Отмечен только кэш Windows: без службы или прав такая очистка не сделает ничего.
+    pub fn only_system(&self) -> bool { self.needs_service() && !self.own_ws && !self.all_ws }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -323,6 +325,8 @@ mod tests {
 
     #[test]
     fn needs_service() {
+        assert!(Areas::quick().only_system(), "безопасная без службы не чистит ничего");
+        assert!(!Areas::deep().only_system() && !Areas::default().only_system());
         assert!(!Areas { own_ws: true, ..Default::default() }.needs_service());
         assert!(!Areas::default().needs_service());
         assert!(Areas::quick().needs_service());

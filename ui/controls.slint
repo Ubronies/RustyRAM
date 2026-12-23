@@ -47,41 +47,50 @@ export component Scroll inherits ScrollView {
     VerticalLayout { width: root.visible-width; alignment: start; @children }
 }
 
-// Тонкая полоса доли, 0..1.
+// Тонкая полоса доли, 0..1. tail — её тёмный конец: столько обычно вернёт очистка; was — контур: столько было до неё.
 export component Bar inherits Rectangle {
     in property <float> value;
+    in property <float> tail;
+    in property <float> was;
     in property <color> tint: Theme.fill;
+    in property <duration> pace: Theme.normal;
+    property <float> v: max(0, min(1, root.value));
+    property <float> t: max(0, min(root.v, root.tail));
+    animate v, t { duration: root.pace; easing: ease-out; }
     height: 4px;
     border-radius: self.height / 2;
     background: Theme.track;
-    Rectangle {
+    if root.was > 0: Rectangle {
         x: 0;
-        width: parent.width * max(0, min(1, root.value));
-        height: parent.height;
-        border-radius: parent.border-radius;
-        background: root.tint;
-        animate width { duration: Theme.normal; easing: ease-out; }
+        width: parent.width * min(1, root.was);
+        border-radius: parent.border-radius; border-width: 1px; border-color: Theme.strong-stroke;
     }
+    if root.t > 0: Rectangle { x: 0; width: parent.width * root.v; border-radius: parent.border-radius; background: root.tint.mix(Theme.track, 0.45); }
+    Rectangle { x: 0; width: parent.width * (root.v - root.t); border-radius: parent.border-radius; background: root.tint; }
 }
 
-export component Link inherits Text {
-    in property <bool> enabled: true;
+// Ссылка: синий текст. go — со стрелкой: откроет страницу; web — уйдёт в браузер или Проводник.
+export component Link inherits Rectangle {
+    in property <string> text;
     in property <string> label: self.text; // для экранного диктора, если самой надписи мало
-    out property <bool> focused: keyboard.has-focus;
+    in property <bool> go;
+    in property <bool> web;
+    in property <length> font-size: Theme.body;
     callback clicked;
-    accessible-role: button; accessible-label: root.label; accessible-enabled: root.enabled;
-    accessible-action-default => { if root.enabled { root.clicked(); } }
-    color: !enabled ? Theme.tertiary : area.has-hover ? Theme.accent-hover : Theme.accent;
-    font-family: Theme.font;
-    font-size: Theme.body;
-    vertical-alignment: center;
-    area := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => { root.clicked(); }
+    property <color> ink: area.pressed ? Theme.accent-pressed : area.has-hover ? Theme.accent-hover : Theme.accent;
+    accessible-role: button; accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    width: row.preferred-width;
+    height: 20px;
+    row := HorizontalLayout {
+        spacing: 6px;
+        Text { text: root.text; color: root.ink; font-family: Theme.font; font-size: root.font-size; vertical-alignment: center; }
+        if root.go || root.web: Text { text: root.go ? "\u{E76C}" : "\u{E8A7}"; color: root.ink; font-family: Theme.icons; font-size: root.go ? 9px : 12px; vertical-alignment: center; }
     }
-    keyboard := KeyPress { enabled: root.enabled; activate => { root.clicked(); } }
-    FocusRing { x: -4px; width: parent.width + 8px; show: keyboard.has-focus; }
+    // попасть легче, чем в саму надпись
+    area := TouchArea { x: -6px; y: -5px; width: parent.width + 12px; height: parent.height + 10px; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    keyboard := KeyPress { activate => { root.clicked(); } }
+    FocusRing { x: -5px; y: -3px; width: parent.width + 10px; height: parent.height + 6px; show: keyboard.has-focus; }
 }
 
 // Маленькая метка: цветной текст на бледной подложке того же цвета.
@@ -99,30 +108,28 @@ export component Pill inherits Rectangle {
     }
 }
 
-// Переключатель. controlled — значение меняет владелец, а не сам переключатель.
+// Переключатель. Значение меняет владелец в toggled: так оно не разойдётся с настройкой, если та не поменялась.
 export component Toggle inherits Rectangle {
-    in-out property <bool> on;
+    in property <bool> on;
     in property <bool> enabled: true;
-    in property <bool> controlled: false;
     in property <string> label;
+    in property <bool> held; // нажата вся строка, в которой он стоит
     callback toggled(bool);
-    accessible-role: checkbox; accessible-label: root.label; accessible-checked: root.on; accessible-enabled: root.enabled;
+    property <bool> down: area.pressed || root.held;
+    accessible-role: switch; accessible-label: root.label; accessible-checkable: true; accessible-checked: root.on; accessible-enabled: root.enabled;
     accessible-action-default => { root.flip(); }
-    function flip() {
-        if !root.enabled { return; }
-        if !root.controlled { root.on = !root.on; root.toggled(root.on); } else { root.toggled(!root.on); }
-    }
+    public function flip() { if root.enabled { root.toggled(!root.on); } }
     opacity: enabled ? 1 : 0.45;
     width: 40px;
     height: 20px;
     border-radius: 10px;
-    background: on ? (area.has-hover ? Theme.fill-hover : Theme.fill) : transparent;
+    background: on ? (root.down ? Theme.fill-pressed : area.has-hover ? Theme.fill-hover : Theme.fill) : root.down ? Theme.subtle-pressed : transparent;
     border-width: on ? 0 : 1px;
     border-color: Theme.strong-stroke;
-    animate background { duration: Theme.quick; }
+    animate background { duration: root.down ? 0ms : Theme.quick; }
     Rectangle {
-        width: area.pressed ? 17px : area.has-hover ? 14px : 12px;
-        height: area.has-hover ? 14px : 12px;
+        width: root.down ? 17px : area.has-hover ? 14px : 12px;
+        height: area.has-hover || root.down ? 14px : 12px;
         x: root.on ? root.width - self.width - 4px : 4px;
         y: (root.height - self.height) / 2;
         border-radius: self.height / 2;
@@ -142,27 +149,28 @@ export component Button inherits Rectangle {
     in property <bool> shield; // нужны права администратора: щит UAC перед текстом
     in property <bool> busy;
     in property <length> font-size: Theme.body;
+    in property <length> side: 14px; // поля слева и справа
     property <bool> live: enabled && !busy;
     property <color> ink: primary ? Theme.on-fill : Theme.text;
     callback clicked;
     height: 32px;
-    min-width: row.preferred-width + 28px;
+    min-width: row.preferred-width + 2 * root.side;
     accessible-role: button;
     accessible-label: text;
     accessible-enabled: live;
     accessible-action-default => { if live { clicked(); } }
     border-radius: Theme.radius-control;
     background: primary ? (area.pressed || busy ? Theme.fill-pressed : area.has-hover ? Theme.fill-hover : Theme.fill)
-        : area.pressed || busy ? Theme.subtle-pressed : area.has-hover ? Theme.subtle-pressed : Theme.control;
+        : area.pressed || busy ? Theme.control-stroke : area.has-hover ? Theme.subtle-pressed : Theme.control;
     border-width: primary ? 0px : 1px;
     border-color: Theme.control-stroke;
     opacity: enabled || busy ? 1 : 0.45;
-    animate background { duration: Theme.quick; }
+    animate background { duration: area.pressed ? 0ms : Theme.quick; }
     row := HorizontalLayout {
         alignment: center;
         spacing: 8px;
-        if root.shield && Theme.shield.width > 0: Image { source: Theme.shield; width: 16px; height: 16px; y: (parent.height - self.height) / 2; }
-        if root.shield && Theme.shield.width == 0: Text { text: "\u{EA18}"; color: root.ink; font-family: Theme.icons; font-size: 14px; vertical-alignment: center; }
+        if root.shield && !root.busy && Theme.shield.width > 0: Image { source: Theme.shield; width: 16px; height: 16px; y: (parent.height - self.height) / 2; }
+        if root.shield && !root.busy && Theme.shield.width == 0: Text { text: "\u{EA18}"; color: root.ink; font-family: Theme.icons; font-size: 14px; vertical-alignment: center; }
         if root.busy: Glyph {
             source: Glyphs.refresh; tint: root.ink; width: 16px; height: 16px; y: (parent.height - self.height) / 2;
             transform-rotation: Theme.animated ? mod(animation-tick() / 1ms * 0.36, 360) * 1deg : 0deg;
@@ -180,12 +188,23 @@ export component IconButton inherits Rectangle {
     in property <string> label;
     in property <length> glyph-size: 14px;
     in property <color> hover: Theme.subtle;
+    in property <color> down: Theme.control-stroke;
     in property <color> hover-ink: Theme.text;
+    in property <bool> tab-stop: true; // «Свернуть» и «Закрыть» Windows клавишей Tab не обходит
+    in property <bool> framed; // в рамке, как поле рядом
     callback clicked;
     width: 32px;
     height: 32px;
-    border-radius: Theme.radius-control;
-    background: area.pressed ? hover.with-alpha(0.8) : area.has-hover ? hover : transparent;
+    // по углам: стоит одной кнопке задать свой угол, и общий border-radius Slint перестаёт рисовать у всех
+    in property <length> corner: Theme.radius-control;
+    in property <length> top-right: root.corner;
+    border-top-left-radius: root.corner;
+    border-top-right-radius: root.top-right;
+    border-bottom-left-radius: root.corner;
+    border-bottom-right-radius: root.corner;
+    border-width: framed ? 1px : 0px;
+    border-color: Theme.field-stroke;
+    background: area.pressed ? down : area.has-hover ? hover : framed ? Theme.control : transparent;
     accessible-role: button;
     accessible-label: label;
     accessible-action-default => { clicked(); }
@@ -195,67 +214,124 @@ export component IconButton inherits Rectangle {
         horizontal-alignment: center; vertical-alignment: center;
     }
     area := TouchArea { clicked => { root.clicked(); } }
-    keyboard := KeyPress { activate => { root.clicked(); } }
+    keyboard := KeyPress { enabled: root.tab-stop; activate => { root.clicked(); } }
     FocusRing { show: keyboard.has-focus; }
 }
 
-// Вкладки текстом: выбранная подчёркнута.
-export component TextTabs inherits HorizontalLayout {
+// Выбор одного из нескольких, все варианты на виду; плашка переезжает к выбранному.
+export component Segment inherits Rectangle {
     in property <[string]> options;
     in property <int> selected;
+    in property <length> font-size: Theme.body;
     callback picked(int);
-    alignment: start;
-    spacing: 20px;
+    property <length> cell: (root.width - 6px) / max(1, root.options.length);
+    accessible-role: tab-list;
+    height: 34px;
+    border-radius: Theme.radius-control + 1px;
+    border-width: 1px;
+    border-color: Theme.control-stroke;
+    Rectangle {
+        x: 3px + root.cell * root.selected; y: 3px;
+        width: root.cell; height: parent.height - 6px;
+        border-radius: Theme.radius-control - 1px;
+        background: Theme.chosen;
+        animate x, width { duration: Theme.quick; easing: ease-out; }
+    }
     for t[i] in root.options: Rectangle {
         property <bool> on: i == root.selected;
-        width: tx.preferred-width;
-        height: 28px;
-        accessible-role: tab; accessible-label: t; accessible-checked: on;
+        x: 3px + root.cell * i; y: 3px;
+        width: root.cell; height: parent.height - 6px;
+        border-radius: Theme.radius-control - 1px;
+        background: ta.pressed ? Theme.control-stroke : ta.has-hover && !on ? Theme.subtle : transparent;
+        accessible-role: tab; accessible-label: t; accessible-item-selectable: true; accessible-item-selected: on;
         accessible-action-default => { root.picked(i); }
-        tx := Label { y: 0; height: 22px; text: t; color: on || ta.has-hover ? Theme.text : Theme.secondary; }
-        if on: Rectangle { y: parent.height - 2px; height: 2px; border-radius: 1px; background: Theme.accent; }
+        Text {
+            text: t; color: on || ta.has-hover ? Theme.text : Theme.secondary;
+            font-family: Theme.font; font-size: root.font-size; font-weight: on ? 600 : 400;
+            horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+        }
         ta := TouchArea { mouse-cursor: pointer; clicked => { root.picked(i); } }
         k := KeyPress { activate => { root.picked(i); } }
-        FocusRing { x: -4px; width: parent.width + 8px; show: k.has-focus; }
+        FocusRing { show: k.has-focus; }
     }
 }
 
-// Выбор значения: синий текст со стрелкой, список открывается под ним.
+// Выбор из списка. С клавиатуры: пробел, Enter или стрелка вниз — открыть, стрелки — выбрать, Enter — взять, Esc — оставить.
 export component Choice inherits Rectangle {
     in property <[string]> options;
     in property <int> selected;
     in property <string> shown: selected >= 0 && selected < options.length ? options[selected] : "";
     in property <string> label;
-    in property <bool> left; // список — от левого края надписи, а не от правого
+    in property <bool> left; // список — от левого края поля, а не от правого
     callback chosen(int);
     width: row.preferred-width;
-    height: 28px;
+    height: 30px;
+    border-radius: Theme.radius-control;
+    border-width: 1px;
+    border-color: Theme.field-stroke;
+    background: area.pressed ? Theme.control-stroke : area.has-hover ? Theme.subtle-pressed : Theme.control;
     accessible-role: combobox; accessible-label: root.label; accessible-value: root.shown;
     accessible-action-default => { list.show(); }
     row := HorizontalLayout {
-        spacing: 6px;
-        Label { text: root.shown; color: area.has-hover ? Theme.accent-hover : Theme.accent; }
-        Text { text: "\u{E70D}"; color: area.has-hover ? Theme.accent-hover : Theme.accent; font-family: Theme.icons; font-size: 9px; vertical-alignment: center; }
+        padding-left: 10px; padding-right: 10px; spacing: 8px;
+        Label { text: root.shown; }
+        Text { text: "\u{E70D}"; color: Theme.secondary; font-family: Theme.icons; font-size: 9px; vertical-alignment: center; }
     }
     area := TouchArea { mouse-cursor: pointer; clicked => { list.show(); } }
-    keyboard := KeyPress { activate => { list.show(); } }
-    FocusRing { x: -4px; width: parent.width + 8px; show: keyboard.has-focus; }
+    keyboard := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == Key.Space || e.text == Key.DownArrow || e.text == Key.UpArrow { list.show(); return accept; }
+            reject
+        }
+    }
+    FocusRing { x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; show: keyboard.has-focus; }
     list := PopupWindow {
         // снизу 8px воздуха: список, которому тесно, Slint прижимает к краю окна
-        width: max(items.preferred-width, 120px); height: items.preferred-height + 8px;
-        x: root.left ? -12px : root.width - self.width;
-        y: root.height;
-        Rectangle { y: 0; height: items.height; background: Theme.solid; border-radius: Theme.radius; border-width: 1px; border-color: Theme.control-stroke; }
-        items := VerticalLayout {
-            y: 0; height: self.preferred-height;
-            padding: 4px;
-            for option[i] in root.options: Rectangle {
-                height: 30px;
-                min-width: name.preferred-width + 24px;
-                border-radius: Theme.radius-control;
-                background: item.has-hover ? Theme.subtle-pressed : transparent;
-                name := Label { x: 11px; width: parent.width - 22px; text: option; color: i == root.selected ? Theme.accent : Theme.text; font-weight: i == root.selected ? 600 : 400; }
-                item := TouchArea { mouse-cursor: pointer; clicked => { if i != root.selected { root.chosen(i); } } }
+        width: max(items.preferred-width, root.width); height: items.preferred-height + 8px;
+        x: root.left ? 0px : root.width - self.width;
+        y: root.height + 2px;
+        forward-focus: keys;
+        panel := Rectangle {
+            property <int> current: root.selected; // под мышью или под стрелками
+            property <float> seen: 0;
+            init => { self.seen = 1; keys.focus(); }
+            animate seen { duration: Theme.quick; easing: ease-out; }
+            opacity: self.seen;
+            y: -4px * (1 - self.seen); height: items.height;
+            background: Theme.solid; border-radius: Theme.radius; border-width: 1px; border-color: Theme.control-stroke;
+            keys := FocusScope {
+                key-pressed(e) => {
+                    if e.text == Key.DownArrow { panel.current = mod(panel.current + 1, root.options.length); return accept; }
+                    if e.text == Key.UpArrow { panel.current = mod(panel.current - 1, root.options.length); return accept; }
+                    if e.text == Key.Home { panel.current = 0; return accept; }
+                    if e.text == Key.End { panel.current = root.options.length - 1; return accept; }
+                    if e.text == Key.Return || e.text == Key.Space {
+                        list.close();
+                        if panel.current >= 0 && panel.current != root.selected { root.chosen(panel.current); }
+                        return accept;
+                    }
+                    if e.text == Key.Escape || e.text == Key.Tab || e.text == Key.Backtab { list.close(); return accept; }
+                    accept
+                }
+            }
+            items := VerticalLayout {
+                y: 0; height: self.preferred-height;
+                padding: 4px;
+                for option[i] in root.options: Rectangle {
+                    height: 30px;
+                    min-width: name.preferred-width + 24px;
+                    border-radius: Theme.radius-control;
+                    background: item.pressed ? Theme.control-stroke : panel.current == i ? Theme.subtle-pressed : transparent;
+                    accessible-role: list-item; accessible-label: option; accessible-item-selectable: true; accessible-item-selected: i == root.selected;
+                    accessible-action-default => { list.close(); root.chosen(i); }
+                    name := Label { x: 11px; width: parent.width - 22px; text: option; color: i == root.selected ? Theme.accent : Theme.text; font-weight: i == root.selected ? 600 : 400; }
+                    item := TouchArea {
+                        mouse-cursor: pointer;
+                        changed has-hover => { if self.has-hover { panel.current = i; } }
+                        clicked => { if i != root.selected { root.chosen(i); } }
+                    }
+                }
             }
         }
     }
@@ -270,7 +346,7 @@ export component Field inherits Rectangle {
     height: 34px;
     border-radius: Theme.radius-control;
     border-width: 1px;
-    border-color: ti.has-focus ? Theme.accent : Theme.control-stroke;
+    border-color: ti.has-focus ? Theme.accent : Theme.field-stroke;
     background: Theme.control;
     Text {
         x: root.inset; height: parent.height;
@@ -279,7 +355,7 @@ export component Field inherits Rectangle {
     }
     ti := TextInput {
         x: root.inset;
-        width: parent.width - root.inset - 10px;
+        width: parent.width - root.inset - 36px;
         height: parent.height;
         accessible-label: root.placeholder;
         color: Theme.text; font-family: Theme.font; font-size: Theme.body; vertical-alignment: center;
@@ -295,23 +371,47 @@ export component Field inherits Rectangle {
         }
     }
     TouchArea { mouse-cursor: MouseCursor.text; clicked => { ti.focus(); } }
+    if ti.text != "": IconButton {
+        x: parent.width - self.width - 3px; y: 3px; width: 28px; height: 28px; glyph: "\u{E8BB}"; glyph-size: 10px; label: "Очистить поиск";
+        clicked => { ti.text = ""; root.edited(""); ti.focus(); }
+    }
 }
 
-// Строка настройки: подпись с пояснением слева, элемент управления справа.
+// Строка настройки: подпись с пояснением слева, элемент управления справа. tappable — нажимается целиком.
 export component Row inherits Rectangle {
     in property <string> title;
     in property <string> hint;
     in property <color> hint-color: Theme.secondary;
+    in property <bool> tappable;
+    in property <bool> dim; // сейчас недоступна
+    out property <bool> pressed: ta.pressed && root.tappable;
+    callback tapped;
     // Slint не растит строку под перенесённый текст: меряем сами по настоящей ширине колонки
-    min-height: max(40px, tl.preferred-height + (root.hint != "" ? m.preferred-height + 1px : 0px) + 14px);
+    min-height: max(44px, tl.preferred-height + (root.hint != "" ? m.preferred-height + 1px : 0px) + 14px);
     m := Caption { text: root.hint; visible: false; x: 0; y: 0; width: tc.width; }
-    HorizontalLayout {
-        spacing: 16px;
-        tc := VerticalLayout {
-            alignment: center; horizontal-stretch: 1; spacing: 1px;
-            tl := Label { text: root.title; wrap: word-wrap; }
-            if root.hint != "": Caption { text: root.hint; color: root.hint-color; }
+    ta := TouchArea {
+        x: -8px; width: parent.width + 16px;
+        enabled: root.tappable;
+        clicked => { root.tapped(); }
+        Rectangle { background: root.pressed ? Theme.subtle-pressed : root.tappable && ta.has-hover ? Theme.subtle : transparent; border-radius: Theme.radius-control; }
+        HorizontalLayout {
+            padding-left: 8px; padding-right: 8px; spacing: 16px;
+            tc := VerticalLayout {
+                alignment: center; horizontal-stretch: 1; spacing: 1px;
+                tl := Label { text: root.title; wrap: word-wrap; opacity: root.dim ? 0.55 : 1; }
+                if root.hint != "": Caption { text: root.hint; color: root.hint-color; opacity: root.dim ? 0.7 : 1; }
+            }
+            VerticalLayout { alignment: center; HorizontalLayout { spacing: 12px; @children } }
         }
-        VerticalLayout { alignment: center; @children }
     }
+}
+
+// Настройка «да/нет»: переключает нажатие на любое место строки. Значение меняет владелец в toggled.
+export component Switch inherits Row {
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    tappable: root.enabled;
+    tapped => { t.flip(); }
+    t := Toggle { label: root.title; on: root.on; enabled: root.enabled; held: root.pressed; toggled(v) => { root.toggled(v); } }
 }

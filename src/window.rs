@@ -12,7 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 /// Размер окна в логических пикселях — как в ui/main.slint; на маленьком экране оно ниже.
-const SIZE: (f32, f32) = (400.0, 690.0);
+const SIZE: (f32, f32) = (400.0, 732.0);
 /// Сколько программ на главной.
 const TOP: usize = 5;
 
@@ -48,7 +48,7 @@ pub(crate) fn label(v: u32, unit: &str) -> String {
     }
 }
 
-/// Что показать в списке `which`: выключенное — «выкл».
+/// Что сейчас действует: порог (`which` 0), пауза (1), таймер (2); выключено — 0.
 pub(crate) fn current(a: Auto, which: usize) -> u32 {
     match which {
         0 => if a.enabled && a.threshold_on { a.threshold_pct as u32 } else { 0 },
@@ -57,8 +57,18 @@ pub(crate) fn current(a: Auto, which: usize) -> u32 {
     }
 }
 
-/// Выбрали `v` в списке `which`. Порог и таймер оба «выкл» — автоочистки нет.
+/// Что показать в списке окна: у выключенного — значение, к которому вернёт переключатель рядом.
+fn shown(a: Auto, which: usize) -> u32 {
+    match (which, current(a, which)) {
+        (0, 0) => a.threshold_pct as u32,
+        (2, 0) => EVERY_WAS.with(Cell::get),
+        (_, v) => v,
+    }
+}
+
+/// Выбрали `v` в списке `which`, 0 — выключили. Порог и таймер оба выключены — автоочистки нет.
 pub(crate) fn picked(mut a: Auto, which: usize, v: u32) -> Auto {
+    if which == 2 && a.every_min > 0 { EVERY_WAS.with(|e| e.set(a.every_min)); }
     if !a.enabled { a.threshold_on = false; a.every_min = 0; }
     match which {
         0 if v == 0 => a.threshold_on = false,
@@ -71,16 +81,16 @@ pub(crate) fn picked(mut a: Auto, which: usize, v: u32) -> Auto {
 }
 
 fn pick_model(a: Auto, which: usize) -> Pick {
-    let (base, unit) = LISTS[which];
-    let cur = current(a, which);
-    let v = choices(base, cur);
+    let (_, unit) = LISTS[which];
+    let cur = shown(a, which);
+    let v = pick_values(a, which);
     let options: Vec<slint::SharedString> = v.iter().map(|x| label(*x, unit).into()).collect();
     Pick { options: ModelRc::new(VecModel::from(options)), index: v.iter().position(|x| *x == cur).unwrap_or(0) as i32 }
 }
 
-/// Номер в списке → значение (тот же список, что показан).
-fn pick_value(a: Auto, which: usize, index: i32) -> u32 {
-    choices(LISTS[which].0, current(a, which)).get(index as usize).copied().unwrap_or(0)
+/// Значения списка в окне. «Выкл» в нём нет: выключает переключатель.
+fn pick_values(a: Auto, which: usize) -> Vec<u32> {
+    choices(LISTS[which].0, shown(a, which)).into_iter().filter(|v| *v > 0).collect()
 }
 
 fn slot<'a>(a: &'a mut Areas, key: &str) -> &'a mut bool {
@@ -97,7 +107,7 @@ pub struct Row { pub key: &'static str, pub checked: bool, pub locked: bool, pub
 /// Свои программы чистятся всегда; остальное — только через службу и только администратором.
 pub fn area_rows(mut areas: Areas, service_ok: bool, admin: bool) -> Vec<Row> {
     AREAS.iter().map(|(key, ..)| {
-        let hint = if *key == "own_ws" { "" } else if !service_ok { "Нужна служба — установите её в настройках" } else if !admin { "Только для администратора" } else { "" };
+        let hint = if *key == "own_ws" { "" } else if !service_ok { "Нужна служба" } else if !admin { "Только для администратора" } else { "" };
         Row { key, checked: *slot(&mut areas, key) && hint.is_empty(), locked: !hint.is_empty(), hint }
     }).collect()
 }
@@ -113,11 +123,13 @@ fn preset_index(a: &Areas) -> i32 { match a.preset() { Preset::Quick => 0, Prese
 
 thread_local! {
     static WIN: RefCell<Option<MainWindow>> = const { RefCell::new(None) };
+    /// каким был таймер, пока его не выключили
+    static EVERY_WAS: Cell<u32> = const { Cell::new(30) };
     /// Фокус у окна: (сейчас, когда потеряло). Щелчок по значку сначала забирает фокус, а потом приходит сам.
     static FOCUS: Cell<(bool, Option<Instant>)> = const { Cell::new((false, None)) };
-    /// Программы на главной по порядку (ключи) — чтобы строки не прыгали под мышью и после «Поджать».
+    /// Программы в списке по порядку (ключи) — чтобы строки не прыгали под мышью и после «Выгрузить лишнее».
     static SHOWN: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
-    /// Служба: (состояние, служба считает нас админом).
+    /// Служба: (состояние, служба считает нас админом). Помним и без окна: иначе при каждом открытии мелькало бы «службы нет».
     static SVC: Cell<(i32, bool)> = const { Cell::new((0, false)) };
     /// правила, по которым сейчас чистит служба (как она их прислала); None — не знаем
     static SVC_CFG: RefCell<Option<ServiceConfig>> = const { RefCell::new(None) };
@@ -125,9 +137,10 @@ thread_local! {
     static PENDING: RefCell<Option<update::Release>> = const { RefCell::new(None) };
     static NOTE: RefCell<String> = const { RefCell::new(String::new()) };
     static UPDATE_STATUS: RefCell<String> = const { RefCell::new(String::new()) };
-    /// «Все программы»: порядок (0 — имя, 1 — всего, 2 — в ОЗУ, 3 — в подкачке), по возрастанию; строка поиска
+    /// ждём окно UAC и ответ службы
+    static WAIT: Cell<bool> = const { Cell::new(false) };
+    /// «Все программы»: порядок (0 — имя, 1 — всего, 2 — в ОЗУ, 3 — в подкачке), по возрастанию
     static SORT: Cell<(i32, bool)> = const { Cell::new((2, false)) };
-    static FILTER: RefCell<String> = const { RefCell::new(String::new()) };
     /// чип над списком: 0 — все, 1 — тяжёлые, 2 — браузеры, 3 — свёрнутые
     static CHIP: Cell<i32> = const { Cell::new(0) };
     /// раскрытые программы (ключ — имя exe строчными)
@@ -172,14 +185,15 @@ pub fn processes(n: usize) -> String {
     format!("{n} {w}")
 }
 
+/// Прежние строки — на своих местах, остальные — за ними в том порядке, в каком пришли.
+fn hold(g: &mut [procs::Group], keys: &[String]) {
+    g.sort_by_key(|g| keys.iter().position(|k| *k == g.key).unwrap_or(usize::MAX));
+}
+
 /// Самые большие программы для главной. `held` — прежние строки, если менять порядок сейчас нельзя.
 pub fn top(mut g: Vec<procs::Group>, held: Option<&[String]>) -> Vec<procs::Group> {
     g.sort_by_key(|g| std::cmp::Reverse(g.ws));
-    if let Some(keys) = held {
-        // прежние — на своих местах, на место закрытых — следующие по размеру
-        let place = |g: &procs::Group| keys.iter().position(|k| *k == g.key).unwrap_or(usize::MAX);
-        g.sort_by_key(place);
-    }
+    if let Some(keys) = held { hold(&mut g, keys); }
     g.truncate(TOP);
     g
 }
@@ -191,8 +205,8 @@ fn click_closes(focused: bool, lost: Option<Duration>, minimized: bool) -> bool 
 
 fn win() -> Option<MainWindow> { WIN.with(|w| w.borrow().as_ref().map(|w| w.clone_strong())) }
 
-/// Окно открыто и не свёрнуто.
-pub fn is_visible() -> bool { win().is_some_and(|w| !w.window().is_minimized()) }
+/// Окно впереди остальных: итог очистки увидят в нём.
+pub fn in_front() -> bool { win().is_some_and(|w| !w.window().is_minimized()) && FOCUS.with(Cell::get).0 }
 
 pub fn toggle(app: &Shared) {
     let Some(w) = win() else { return open(app, Page::Main) };
@@ -217,7 +231,6 @@ pub fn open(app: &Shared, page: Page) {
             w.set_fit_height(height);
             wire(app, &w);
             WIN.with(|c| *c.borrow_mut() = Some(w.clone_strong()));
-            SVC.with(|s| s.set((0, false)));
             FOCUS.with(|f| f.set((false, None)));
             NOTE.with(|n| n.borrow_mut().clear());
             w
@@ -227,7 +240,7 @@ pub fn open(app: &Shared, page: Page) {
     w.global::<Theme>().set_shield(frame::shield());
     w.global::<Cfg>().set_page(page);
     fill(app, &w);
-    check_service();
+    check_service(false);
     let _ = w.show();
     frame::round(w.window());
     w.window().set_minimized(false);
@@ -253,22 +266,19 @@ fn wire(app: &Shared, w: &MainWindow) {
     });
     let a = app.clone();
     let cfg = w.global::<Cfg>();
-    cfg.on_page_changed(move || { if let Some(w) = win() { fill(&a, &w); } });
+    cfg.on_page_changed(move || { SHOWN.with(|s| s.borrow_mut().clear()); if let Some(w) = win() { fill(&a, &w); } });
     cfg.on_close(close);
     cfg.on_minimize(|| if let Some(w) = win() { w.window().set_minimized(true); });
     cfg.on_drag(|| if let Some(w) = win() { let _ = w.window().with_winit_window(|w| w.drag_window()); });
     cfg.on_sort_procs(|key| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() {
         // тот же столбец — обратный порядок; новый: имя по алфавиту, числа — от больших
         SORT.with(|s| { let (k, asc) = s.get(); s.set(if k == key { (key, !asc) } else { (key, key == 0) }); });
-        refresh(a);
+        reorder(a);
     }));
-    cfg.on_filter_procs(|t| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() {
-        FILTER.with(|f| *f.borrow_mut() = t.to_string());
-        refresh(a);
-    }));
+    cfg.on_filter_procs(|| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { reorder(a) }));
     cfg.on_trim(|pid| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { app::trim(a, pid as u32) }));
     cfg.on_trim_group(|key| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { app::trim_group(a, &key) }));
-    cfg.on_set_chip(|i| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { CHIP.with(|c| c.set(i)); refresh(a); }));
+    cfg.on_set_chip(|i| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { CHIP.with(|c| c.set(i)); reorder(a); }));
     cfg.on_toggle_group(|key| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() {
         OPEN.with(|o| { let mut o = o.borrow_mut(); if !o.remove(key.as_str()) { o.insert(key.to_string()); } });
         refresh(a);
@@ -286,14 +296,14 @@ fn wire(app: &Shared, w: &MainWindow) {
         { let mut s = a.borrow_mut(); let auto = s.settings.auto; s.settings.auto = picked(auto, 0, v.max(0) as u32); s.apply_auto(); }
         rules_changed(a);
     }));
-    cfg.on_set_mode(|service| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() {
-        let svc = SVC.with(|c| c.get().0);
-        if !service { elevated("--uninstall-service".into()) }
-        else if svc == 7 { elevated("--restart-service".into()) }
-        else if matches!(svc, 2..=4) { elevated(app::install_service_arg(a)) }
+    cfg.on_set_timer(|on| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() {
+        { let mut s = a.borrow_mut(); let auto = s.settings.auto; s.settings.auto = picked(auto, 2, if on { shown(auto, 2) } else { 0 }); s.apply_auto(); }
+        rules_changed(a);
     }));
+    cfg.on_remove_service(|| elevated("--uninstall-service".into()));
     cfg.on_apply_service(|| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { push_rules(a) }));
     cfg.on_clean_now(with_app(app::start_clean));
+    cfg.on_clean_own(with_app(app::start_clean_own));
     cfg.on_set_preset(|i| app::APP.with(|a| if let Some(a) = a.borrow().as_ref() {
         a.borrow_mut().settings.areas = if i == 0 { Areas::quick() } else { Areas::deep() };
         rules_changed(a);
@@ -316,7 +326,7 @@ fn wire(app: &Shared, w: &MainWindow) {
         {
             let mut s = a.borrow_mut();
             let auto = s.settings.auto;
-            s.settings.auto = picked(auto, which as usize, pick_value(auto, which as usize, i));
+            if let Some(v) = pick_values(auto, which as usize).get(i as usize) { s.settings.auto = picked(auto, which as usize, *v); }
             s.apply_auto();
         }
         rules_changed(a);
@@ -376,7 +386,7 @@ fn push_rules(app: &Shared) {
             };
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(w) = win() { w.global::<Cfg>().set_svc_note(note.into()); }
-                check_service();
+                check_service(false);
             });
         });
     } else {
@@ -397,6 +407,7 @@ fn fill(app: &Shared, w: &MainWindow) {
     cfg.set_version(env!("CARGO_PKG_VERSION").into());
     let (svc, admin) = SVC.with(|c| c.get());
     cfg.set_svc(svc);
+    cfg.set_svc_wait(WAIT.with(Cell::get));
     cfg.set_admin(admin);
     let elevated = winsys::is_elevated();
     cfg.set_elevated(elevated);
@@ -408,11 +419,17 @@ fn fill(app: &Shared, w: &MainWindow) {
     cfg.set_battery(s.auto.pause_on_battery);
     cfg.set_threshold(if s.auto.enabled && s.auto.threshold_on { s.auto.threshold_pct as i32 } else { 0 });
     cfg.set_last_threshold(s.auto.threshold_pct as i32);
+    cfg.set_timer(current(s.auto, 2) > 0);
     let svc_cfg = SVC_CFG.with(|c| c.borrow().clone());
     cfg.set_svc_dirty(svc == 1 && svc_cfg.is_some_and(|c| !same_rules(&c, &s.service_config())));
     tray_previews(w, s.appearance);
-    // с правами администратора чистим системное и без службы
-    cfg.set_areas(area_model(s.areas, svc == 1 || elevated, admin || elevated));
+    // с правами администратора чистим системное и без службы; пока службу не спросили — не пугаем
+    let system = elevated || svc == 0 || svc == 1 && admin;
+    cfg.set_system(system);
+    cfg.set_stuck(!system && s.areas.only_system());
+    // автоочистку ведёт служба, а без неё — мы сами; и нам может быть нечего чистить
+    cfg.set_auto_idle(!elevated && matches!(svc, 2 | 4 | 7) && s.areas.for_auto().only_system());
+    cfg.set_areas(area_model(s.areas, svc <= 1 || elevated, system));
     cfg.set_picks(picks(s.auto));
     cfg.set_fullscreen(s.pause_in_fullscreen);
     cfg.set_hotkey(s.hotkey.as_str().into());
@@ -437,6 +454,8 @@ fn usage(used: u64, total: u64) -> Usage {
 /// Память, подкачка и кэш — в окно. Подкачка выключена — её строки нет.
 fn show_memory(cfg: &Cfg, st: &mem::Status) {
     cfg.set_ram(usage(st.used(), st.total));
+    cfg.set_used_gb(gib(st.used()));
+    cfg.set_total_gb(trayicon::gb(st.total).into());
     cfg.set_has_swap(st.swap_total > 0);
     cfg.set_swap(usage(st.swap, st.swap_total));
     cfg.set_commit(usage(st.commit, st.commit_limit));
@@ -444,35 +463,78 @@ fn show_memory(cfg: &Cfg, st: &mem::Status) {
     cfg.set_cache(Usage { text: frame::fmt_size(st.cache).into(), free: "".into(), ..usage(st.cache, st.total) });
 }
 
-/// Обновить строки на месте: замена всей модели пересоздала бы их и сбросила подсветку под мышью.
+fn gib(bytes: u64) -> f32 { bytes as f32 / (1u64 << 30) as f32 }
+
+/// Сколько секунд итог очистки стоит под полосой; потом он уходит вниз окна: «5 мин назад».
+const FRESH: Duration = Duration::from_secs(15);
+
+/// Итог очистки под полосой: текст и вид (1 — всё вышло, 2 — не всё, 3 — лишнего не было).
+fn verdict(c: &app::LastClean) -> (String, i32) {
+    let freed = frame::fmt_size(c.freed);
+    match (c.whole, c.freed >= 1 << 20) {
+        (true, true) => (format!("Освобождено {freed}"), 1),
+        (true, false) => ("Лишнего не нашлось".into(), 3),
+        (false, true) => (format!("Освобождено {freed}, но не всё"), 2),
+        (false, false) => ("Очистить не получилось".into(), 2),
+    }
+}
+
+/// Обновить строки на месте: замена всей модели пересоздала бы их и сбросила фокус, подсветку и движение.
+/// Строк стало больше или меньше (раскрыли программу) — меняем только середину, которая отличается.
 fn sync(old: ModelRc<ProcItem>, rows: Vec<ProcItem>) -> ModelRc<ProcItem> {
-    if old.row_count() != rows.len() { return ModelRc::new(VecModel::from(rows)); }
-    for (i, r) in rows.into_iter().enumerate() { if old.row_data(i).as_ref() != Some(&r) { old.set_row_data(i, r); } }
+    let Some(v) = old.as_any().downcast_ref::<VecModel<ProcItem>>() else { return ModelRc::new(VecModel::from(rows)) };
+    let same = |a: &ProcItem, b: &ProcItem| a.key == b.key && a.child == b.child && (!a.child || a.pid == b.pid);
+    if v.row_count() != rows.len() {
+        let was: Vec<ProcItem> = v.iter().collect();
+        let head = was.iter().zip(&rows).take_while(|(a, b)| same(a, b)).count();
+        let tail = was[head..].iter().rev().zip(rows[head..].iter().rev()).take_while(|(a, b)| same(a, b)).count();
+        for _ in head..was.len() - tail { v.remove(head); }
+        for (i, r) in rows[head..rows.len() - tail].iter().enumerate() { v.insert(head + i, r.clone()); }
+    }
+    for (i, r) in rows.into_iter().enumerate() { if v.row_data(i).as_ref() != Some(&r) { v.set_row_data(i, r); } }
     old
 }
 
+/// Число справа: то, по чему список упорядочен (1 — всего, 3 — в подкачке, иначе в памяти), и остальные — словами.
+fn sizes(private: u64, ws: u64, swapped: u64, sort: i32) -> (String, String) {
+    let [all, ram, swap] = [private, ws, swapped].map(frame::fmt_size);
+    match sort {
+        1 => (all, format!("в памяти {ram}, в подкачке {swap}")),
+        3 => (swap, format!("всего {all}, в памяти {ram}")),
+        _ => (ram, format!("всего {all}, в подкачке {swap}")),
+    }
+}
+
 /// Строка программы целиком.
-fn item(a: &app::App, g: &procs::Group, expanded: bool) -> ProcItem {
+fn item(a: &app::App, g: &procs::Group, expanded: bool, sort: i32) -> ProcItem {
+    let (size, rest) = sizes(g.private, g.ws, g.swapped(), sort);
     let first = g.procs[0].pid;
     let (badge, badge_ok) = a.badge(first);
     ProcItem {
         pid: first as i32, key: g.key.as_str().into(), name: frame::proc_name(&g.name, &g.path).into(), count: g.procs.len() as i32, child: false, expanded,
         excluded: a.settings.exclude.contains(&g.key),
         leak: g.procs.iter().any(|p| a.leaks.contains(&p.pid)),
-        mb: frame::fmt_size(g.private).into(), ws: frame::fmt_size(g.ws).into(), swap: frame::fmt_size(g.swapped()).into(),
+        size: size.into(), info: format!("{}, {rest}", processes(g.procs.len())).into(),
         badge: badge.into(), badge_ok, icon: frame::proc_icon(&g.path),
     }
 }
 
 /// Строка одного процесса раскрытой программы.
-fn child(a: &app::App, g: &procs::Group, p: &procs::Proc) -> ProcItem {
+fn child(a: &app::App, g: &procs::Group, p: &procs::Proc, sort: i32) -> ProcItem {
+    let (size, info) = sizes(p.private, p.ws, p.swapped(), sort);
     let (badge, badge_ok) = a.badge(p.pid);
     ProcItem {
         pid: p.pid as i32, key: g.key.as_str().into(), name: format!("PID {}", p.pid).into(), count: 1, child: true, expanded: false,
         excluded: false, leak: a.leaks.contains(&p.pid),
-        mb: frame::fmt_size(p.private).into(), ws: frame::fmt_size(p.ws).into(), swap: frame::fmt_size(p.swapped()).into(),
+        size: size.into(), info: info.into(),
         badge: badge.into(), badge_ok, icon: Default::default(),
     }
+}
+
+/// Список упорядочили или отобрали заново: прежние места строк больше не держим.
+fn reorder(app: &Shared) {
+    SHOWN.with(|s| s.borrow_mut().clear());
+    refresh(app);
 }
 
 /// Живые цифры: раз в тик трея, пока окно открыто.
@@ -491,20 +553,32 @@ pub fn refresh(app: &Shared) {
     let (freed, ago) = a.last_clean_text();
     cfg.set_last_freed(freed.into());
     cfg.set_last_ago(ago.into());
+    let fresh = a.last_clean.filter(|c| c.at.elapsed() < FRESH);
+    let (text, kind) = fresh.as_ref().map(verdict).unwrap_or_default();
+    cfg.set_result(text.into());
+    cfg.set_result_kind(kind);
+    // «было» — только если стало заметно меньше
+    let was = fresh.map(|c| c.was).filter(|w| *w > st.used() + (100 << 20)).unwrap_or(0);
+    cfg.set_was_share(usage(was, st.total).share);
+    cfg.set_was_text(format!("{}\u{a0}ГБ", trayicon::gb(was)).into());
+    let est = a.settings.est_mb[preset_index(&a.settings.areas) as usize];
+    cfg.set_est_share(if st.total == 0 { 0.0 } else { ((est << 20) as f32 / st.total as f32).min(st.used() as f32 / st.total as f32 * 0.8) });
     let (svc, admin) = SVC.with(Cell::get);
     let note = NOTE.with(|n| n.borrow().clone());
-    cfg.set_clean_note(if !note.is_empty() { note } else { hint(svc, admin, a.settings.areas.needs_service() && !winsys::is_elevated()).to_string() }.into());
+    cfg.set_note_bad(!note.is_empty());
+    cfg.set_clean_note(if !note.is_empty() { note } else { hint(svc, admin, a.settings.areas, winsys::is_elevated()).to_string() }.into());
     match cfg.get_page() {
         Page::Main => {
             let list = SHOWN.with(|s| {
                 let mut s = s.borrow_mut();
                 let g = procs::groups(&procs::own());
-                let marked = g.iter().any(|g| s.contains(&g.key) && !a.badge(g.procs[0].pid).0.is_empty());
-                let list = top(g, (marked || cfg.get_top_hover()).then_some(s.as_slice()));
+                // раскрытая, только что поджатая или под мышью — остаётся на месте
+                let marked = g.iter().any(|g| s.contains(&g.key) && (cfg.get_open_top() == g.key.as_str() || !a.badge(g.procs[0].pid).0.is_empty()));
+                let list = top(g, (marked || cfg.get_list_hover()).then_some(s.as_slice()));
                 *s = list.iter().map(|g| g.key.clone()).collect();
                 list
             });
-            cfg.set_top(sync(cfg.get_top(), list.iter().map(|g| item(&a, g, false)).collect()));
+            cfg.set_top(sync(cfg.get_top(), list.iter().map(|g| item(&a, g, false, 2)).collect()));
         }
         Page::Memory => {
             let (line, area) = rustyram::history::graph_path(&a.hist.values(), a.hist.cap(), 308.0, 64.0);
@@ -516,7 +590,13 @@ pub fn refresh(app: &Shared) {
             let (key, asc) = SORT.with(Cell::get);
             let chip = CHIP.with(Cell::get);
             let windows = if chip == 3 { procs::window_pids() } else { Default::default() };
-            let list = FILTER.with(|f| proc_list(&procs::own(), &f.borrow(), chip, key, asc, &windows));
+            let mut list = proc_list(&procs::own(), &cfg.get_search(), chip, key, asc, &windows);
+            SHOWN.with(|s| {
+                let mut s = s.borrow_mut();
+                // раскрыли — строки стоят: иначе под фокусом клавиатуры оказалась бы кнопка другой программы
+                if cfg.get_list_hover() || OPEN.with(|o| list.iter().any(|g| o.borrow().contains(&g.key))) { hold(&mut list, &s); }
+                *s = list.iter().map(|g| g.key.clone()).collect();
+            });
             let in_ram: u64 = list.iter().map(|g| g.ws).sum();
             let n: usize = list.iter().map(|g| g.procs.len()).sum();
             cfg.set_proc_sort(key);
@@ -526,9 +606,9 @@ pub fn refresh(app: &Shared) {
             let rows = OPEN.with(|o| {
                 let open = o.borrow();
                 list.iter().flat_map(|g| {
-                    let expanded = g.procs.len() > 1 && open.contains(&g.key);
-                    let children = if expanded { g.procs.as_slice() } else { &[] };
-                    std::iter::once(item(&a, g, expanded)).chain(children.iter().map(|p| child(&a, g, p))).collect::<Vec<_>>()
+                    let expanded = open.contains(&g.key);
+                    let children = if expanded && g.procs.len() > 1 { g.procs.as_slice() } else { &[] };
+                    std::iter::once(item(&a, g, expanded, key)).chain(children.iter().map(|p| child(&a, g, p, key))).collect::<Vec<_>>()
                 }).collect()
             });
             cfg.set_procs(sync(cfg.get_procs(), rows));
@@ -537,13 +617,16 @@ pub fn refresh(app: &Shared) {
     }
 }
 
-/// Подсказка вместо пояснения к режиму: что будет почищено при нынешней службе и правах.
-fn hint(svc: i32, admin: bool, needs_service: bool) -> &'static str {
-    match (svc, needs_service) {
-        (2 | 4 | 7, true) => "Без службы очищаются только ваши программы",
-        (3, _) => "Служба устарела — обновите её",
-        (6, _) => "Служба новее программы — обновите программу",
-        (1, true) if !admin => "Системную память чистит служба сама, вручную — администратор",
+/// Подсказка вместо пояснения к режиму: что из отмеченного при нынешней службе и правах не почистится.
+/// (Когда не почистится ничего, вместо кнопки стоит объяснение — `stuck`.)
+fn hint(svc: i32, admin: bool, areas: Areas, elevated: bool) -> &'static str {
+    if areas == Areas::default() { return "Ничего не отмечено"; }
+    if elevated || !areas.needs_service() { return ""; }
+    match svc {
+        2 | 4 | 7 => "Без службы очистятся только программы",
+        3 => "Служба устарела, кэш не очистится",
+        6 => "Служба новее, обновите RustyRAM",
+        1 if !admin => "Кэш чистит служба, вы — программы",
         _ => "",
     }
 }
@@ -597,15 +680,21 @@ fn read_back(app: &Shared) {
     rules_changed(app);
 }
 
-/// Служба: состояние и (если работает) её настройки — в фоне.
-fn check_service() {
-    std::thread::spawn(|| {
+/// Состояние службы узнала проверка раз в минуту.
+pub fn set_service(app: &Shared, svc: i32, admin: bool) {
+    if SVC.with(|c| c.replace((svc, admin))) != (svc, admin) && let Some(w) = win() { fill(app, &w); }
+}
+
+/// Служба: состояние и (если работает) её настройки — в фоне. `done` — это конец ожидания UAC.
+fn check_service(done: bool) {
+    std::thread::spawn(move || {
         let (svc, admin) = app::service_state();
         let cfg = if svc == 1 {
             Conn::open(TIMEOUT).ok().and_then(|mut c| match c.call(Request::GetConfig) { Ok(Response::Config { cfg }) => Some(cfg), _ => None })
         } else { None };
         let _ = slint::invoke_from_event_loop(move || {
             SVC.with(|c| c.set((svc, admin)));
+            if done { WAIT.with(|c| c.set(false)); }
             let Some(w) = win() else { return };
             SVC_CFG.with(|c| *c.borrow_mut() = cfg);
             app::APP.with(|a| if let Some(a) = a.borrow().as_ref() { fill(a, &w) });
@@ -615,17 +704,18 @@ fn check_service() {
 
 /// Установить/удалить службу или отдать ей правила: себя же с ключом через UAC, потом — спросить службу заново.
 fn elevated(arg: String) {
-    if let Some(w) = win() { w.global::<Cfg>().set_svc(5); w.global::<Cfg>().set_svc_note("".into()); }
+    if WAIT.with(|c| c.replace(true)) { return; } // окно UAC уже открыто
+    if let Some(w) = win() { w.global::<Cfg>().set_svc_wait(true); w.global::<Cfg>().set_svc_note("".into()); }
     std::thread::spawn(move || {
         let r = std::env::current_exe().ok().and_then(|exe| winsys::run_elevated(&exe, &arg));
         let _ = slint::invoke_from_event_loop(move || {
             let note = match r {
                 Some(0) => "",
                 None => "Отменено",
-                Some(_) => "Не получилось — подробности в журнале службы",
+                Some(_) => "Не получилось, подробности в журнале службы",
             };
             if let Some(w) = win() { w.global::<Cfg>().set_svc_note(note.into()); }
-            check_service();
+            check_service(true);
         });
     });
 }
@@ -645,9 +735,9 @@ fn offer(r: update::Release) -> String {
     let v = r.version.clone();
     if r.exe_url.is_some() && r.digest.is_some() {
         PENDING.with(|p| *p.borrow_mut() = Some(r));
-        format!("Вышла версия {v}")
+        "Скачается, проверится и перезапустится сама".into()
     } else {
-        format!("Вышла версия {v}, но в релизе нет проверяемого exe — скачайте её со страницы GitHub")
+        format!("Вышла версия {v}, но проверяемого файла в ней нет. Скачайте её со страницы GitHub")
     }
 }
 
@@ -723,8 +813,8 @@ fn apply_update() {
 mod tests {
     use super::*;
 
-    const SHOTS: [(&str, Page, u32); 8] = [("main", Page::Main, 690), ("programs", Page::Programs, 690), ("settings", Page::Settings, 1500), ("areas", Page::Areas, 690),
-        ("memory", Page::Memory, 690), ("about", Page::About, 690), ("small", Page::Main, 480), ("noswap", Page::Main, 690)];
+    const SHOTS: [(&str, Page, u32); 8] = [("main", Page::Main, 732), ("programs", Page::Programs, 732), ("settings", Page::Settings, 1500), ("areas", Page::Areas, 732),
+        ("memory", Page::Memory, 732), ("about", Page::About, 732), ("small", Page::Main, 480), ("noswap", Page::Main, 732)];
 
     /// Окно с правдоподобным содержимым — для снимков и проверок щелчков.
     fn sample(dark: bool) -> MainWindow {
@@ -737,7 +827,7 @@ mod tests {
         t.set_win10(winsys::is_win10());
         t.set_shield(frame::shield());
         let c = w.global::<Cfg>();
-        c.set_version("0.5.0".into());
+        c.set_version(env!("CARGO_PKG_VERSION").into());
         show_memory(&c, &mem::Status { total: 15667 * MB, avail: 4915 * MB, load_pct: 69, commit: 14540 * MB, commit_limit: 32256 * MB, cache: 2253 * MB, swap: 1126 * MB, swap_total: 3994 * MB });
         let mut ring = rustyram::history::Ring::new(1800);
         for i in 0..1800 { ring.push((60.0 + 15.0 * (i as f32 / 120.0).sin()) as u8); }
@@ -746,7 +836,7 @@ mod tests {
         c.set_times(ModelRc::new(VecModel::from(chart_times(15 * 60 + 50))));
         let windir = std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into());
         let row = |name: &str, count, mb: u64, exe: &str| ProcItem {
-            pid: 1, key: name.to_lowercase().into(), name: name.into(), count, ws: frame::fmt_size(mb * MB).into(), mb: frame::fmt_size(mb * 2 * MB).into(), swap: frame::fmt_size(mb * MB).into(),
+            pid: 1, key: name.to_lowercase().into(), name: name.into(), count, size: frame::fmt_size(mb * MB).into(), info: format!("{}, всего {}, в подкачке {}", processes(count as usize), frame::fmt_size(mb * 2 * MB), frame::fmt_size(mb * MB)).into(),
             badge_ok: true, icon: frame::proc_icon(&std::path::Path::new(&windir).join(exe).to_string_lossy()), ..Default::default()
         };
         let edge = row("Microsoft Edge", 9, 1945, r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe");
@@ -764,7 +854,7 @@ mod tests {
         c.set_last_freed("2,4 ГБ".into()); c.set_last_ago("5 мин назад".into());
         c.set_admin_member(true);
         c.set_svc(1); c.set_svc_log(r"C:\ProgramData\RustyRAM\service.log".into());
-        c.set_estimate("~1,8 ГБ".into()); c.set_freed_text("17 ГБ".into()); c.set_threshold(90); c.set_battery(true); c.set_fullscreen(true); c.set_autostart(true);
+        c.set_estimate("~1,8 ГБ".into()); c.set_freed_text("17 ГБ".into()); c.set_est_share(0.12); c.set_threshold(90); c.set_battery(true); c.set_fullscreen(true); c.set_autostart(true);
         tray_previews(&w, rustyram::settings::Appearance::default());
         w
     }
@@ -778,7 +868,7 @@ mod tests {
             let c = w.global::<Cfg>();
             w.show().unwrap();
             for (name, page, h) in SHOTS {
-                if name == "noswap" { c.set_has_swap(false); c.set_svc(2); c.set_clean_note(hint(2, false, true).into()); }
+                if name == "noswap" { c.set_has_swap(false); c.set_svc(2); c.set_clean_note(hint(2, false, Areas::deep(), false).into()); }
                 w.set_fit_height(h as f32);
                 w.window().set_size(slint::PhysicalSize::new(400, h));
                 c.set_page(page);
@@ -791,44 +881,293 @@ mod tests {
         }
     }
 
-    /// Мышью: действия у строки программы видны только под мышью и попадают в ту программу; «Назад» возвращает откуда пришли.
+    const H: u32 = SIZE.1 as u32;
+    fn draw() -> Vec<[u8; 4]> { crate::test_ui::render(400, H) }
+    fn save(name: &str, px: &[[u8; 4]]) { crate::test_ui::save_bmp(&format!("{}/target/win-{name}.bmp", env!("CARGO_MANIFEST_DIR")), 400, H, px); }
+
+    /// Окно, которым управляют мышью и клавишами; журнал — что оно попросило сделать.
+    struct Driver { w: MainWindow, log: std::rc::Rc<RefCell<Vec<String>>> }
+    impl Driver {
+        fn new(page: Page) -> Driver {
+            crate::test_ui::init();
+            let w = sample(true);
+            let c = w.global::<Cfg>();
+            let log = std::rc::Rc::new(RefCell::new(vec![]));
+            macro_rules! log { ($f:ident $(, $a:ident)*) => { let l = log.clone(); c.$f(move |$($a),*| { #[allow(unused_mut)] let mut s = stringify!($f)[3..].to_string(); $(s += &format!(" {}", $a);)* l.borrow_mut().push(s); }); } }
+            log!(on_trim_group, k); log!(on_trim, k); log!(on_toggle_exclude, k); log!(on_toggle_group, k); log!(on_pick, a, b);
+            log!(on_clean_now); log!(on_clean_own); log!(on_install); log!(on_set_preset, i); log!(on_set_threshold, v); log!(on_set_timer, v);
+            log!(on_set_chip, i); log!(on_sort_procs, i); log!(on_filter_procs); log!(on_toggle_area, i); log!(on_minimize); log!(on_close);
+            w.show().unwrap();
+            w.window().set_size(slint::PhysicalSize::new(400, H));
+            c.set_page(page);
+            draw();
+            Driver { w, log }
+        }
+        fn cfg(&self) -> Cfg<'_> { self.w.global::<Cfg>() }
+        fn took(&self) -> Vec<String> { std::mem::take(&mut *self.log.borrow_mut()) }
+        fn send(&self, e: slint::platform::WindowEvent) { self.w.window().dispatch_event(e); }
+        fn text(&self, t: slint::SharedString) {
+            self.send(slint::platform::WindowEvent::KeyPressed { text: t.clone() });
+            self.send(slint::platform::WindowEvent::KeyReleased { text: t });
+            draw();
+        }
+        fn key(&self, k: slint::platform::Key) { self.text(k.into()); }
+        fn tab(&self, n: usize) { for _ in 0..n { self.key(slint::platform::Key::Tab); } }
+        fn point(&self, x: f32, y: f32) { self.send(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x, y) }); }
+        fn press(&self, x: f32, y: f32) {
+            self.point(x, y);
+            draw();
+            self.send(slint::platform::WindowEvent::PointerPressed { position: slint::LogicalPosition::new(x, y), button: slint::platform::PointerEventButton::Left });
+        }
+        fn click(&self, x: f32, y: f32) {
+            self.press(x, y);
+            self.send(slint::platform::WindowEvent::PointerReleased { position: slint::LogicalPosition::new(x, y), button: slint::platform::PointerEventButton::Left });
+            draw();
+        }
+        fn wheel(&self, dy: f32) {
+            self.send(slint::platform::WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(200.0, 400.0), delta_x: 0.0, delta_y: dy });
+            crate::test_ui::pass(1000);
+            draw();
+        }
+    }
+    use slint::platform::Key;
+
+    fn new_version() -> update::Release {
+        update::Release { version: "0.6.1".into(), exe_url: Some("https://example.com/a.exe".into()), digest: Some("0".into()) }
+    }
+
+    /// Состояния главной и остальных страниц — в target/win-*.bmp; заодно: они отличаются от обычного дня.
     #[test]
-    fn mouse_and_keys_work() {
-        use slint::platform::{Key, PointerEventButton::Left, WindowEvent::*};
-        crate::test_ui::init();
-        let w = sample(true);
-        let c = w.global::<Cfg>();
-        let got = std::rc::Rc::new(RefCell::new(vec![]));
-        let g = got.clone(); c.on_trim_group(move |k| g.borrow_mut().push(format!("trim {k}")));
-        let g = got.clone(); c.on_toggle_exclude(move |k| g.borrow_mut().push(format!("keep {k}")));
-        w.show().unwrap();
-        w.window().set_size(slint::PhysicalSize::new(400, 690));
-        let at = |x: f32, y: f32| slint::LogicalPosition::new(x, y);
-        let send = |e| w.window().dispatch_event(e);
-        let click = |x, y| { let position = at(x, y); send(PointerMoved { position }); crate::test_ui::render(400, 690); send(PointerPressed { position, button: Left }); send(PointerReleased { position, button: Left }); };
-        let before = crate::test_ui::render(400, 690);
-        // строка «Проводник» — вторая в списке; ищем её по подсветке
-        let y = (300..620).step_by(4).find(|y| { send(PointerMoved { position: at(60.0, *y as f32) }); c.get_top_hover() }).expect("строки программ не найдены") as f32 + 36.0 + 14.0;
-        send(PointerMoved { position: at(200.0, y) });
-        let hover = crate::test_ui::render(400, 690);
-        assert_ne!(before[y as usize * 400 + 60..y as usize * 400 + 340], hover[y as usize * 400 + 60..y as usize * 400 + 340], "под мышью появились действия");
-        crate::test_ui::save_bmp(&format!("{}/target/win-hover-dark.bmp", env!("CARGO_MANIFEST_DIR")), 400, 690, &hover);
-        for x in (190..330).step_by(10) { click(x as f32, y); }
-        let seen: std::collections::BTreeSet<String> = got.borrow().iter().cloned().collect();
-        assert_eq!(seen.into_iter().collect::<Vec<_>>(), ["keep проводник", "trim проводник"], "оба действия — для программы под мышью");
-        // шестерёнка → настройки → «Что чистить» → Esc возвращает в настройки → Esc на главную
-        click(400.0 - 92.0 - 26.0, 22.0);
-        assert_eq!(c.get_page(), Page::Settings);
-        c.invoke_go(Page::Areas);
-        let esc = || { send(KeyPressed { text: Key::Escape.into() }); send(KeyReleased { text: Key::Escape.into() }); };
-        esc();
-        assert_eq!(c.get_page(), Page::Settings);
-        esc();
-        assert_eq!(c.get_page(), Page::Main);
-        let closed = std::rc::Rc::new(Cell::new(false));
-        let f = closed.clone(); c.on_close(move || f.set(true));
-        esc();
-        assert!(closed.get(), "Esc на главной закрывает окно");
+    fn states_render() {
+        let d = Driver::new(Page::Main);
+        let c = d.cfg();
+        let normal = draw();
+        let shot = |name: &str| { let px = draw(); save(name, &px); assert!(px != normal, "{name} не отличить от обычного дня"); px };
+        c.set_level(1); let warn = shot("warn");
+        c.set_level(2); assert!(shot("danger") != warn);
+        c.set_level(0);
+        show_memory(&c, &mem::Status { total: 15667 << 20, avail: 7372 << 20, load_pct: 53, commit: 1, commit_limit: 2, cache: 480 << 20, swap: 1126 << 20, swap_total: 3994 << 20 });
+        c.set_was_share(0.69); c.set_was_text("10,5\u{a0}ГБ".into());
+        c.set_result("Освобождено 2,4\u{a0}ГБ".into()); c.set_result_kind(1); shot("cleaned");
+        c.set_result("Освобождено 2,4\u{a0}ГБ, но не всё".into()); c.set_result_kind(2); c.set_clean_note("Не очистилось: Рабочие наборы всех процессов, Список ожидания (низкий приоритет), Кэш реестра".into()); c.set_note_bad(true); shot("partly");
+        c.set_result_kind(0); c.set_note_bad(false); c.set_clean_note("".into());
+        c.set_busy(true); shot("busy"); c.set_busy(false);
+        c.set_svc(2); c.set_stuck(true); c.set_system(false); c.set_auto_idle(true); shot("stuck");
+        c.set_svc_wait(true); shot("stuck-wait"); c.set_svc_wait(false); c.set_svc_note("Отменено".into()); shot("stuck-denied");
+        c.set_svc(1); c.set_auto_idle(false); c.set_svc_note("".into()); shot("stuck-user");
+        c.set_svc(2); c.set_areas(area_model(Areas::deep(), false, false)); c.set_page(Page::Areas); shot("areas-locked");
+        c.set_page(Page::Programs); c.set_procs(Default::default()); c.set_search("zzz".into()); shot("programs-empty");
+        c.set_page(Page::About); c.set_update_ready("0.6.1".into()); c.set_update_status(offer(new_version()).into()); shot("about-update");
+        c.set_page(Page::Settings); c.set_hotkey_error("Ctrl+F1 занято другой программой".into()); c.set_svc(7); c.set_can_install(true); c.set_svc_dirty(true);
+        d.w.set_fit_height(1800.0); d.w.window().set_size(slint::PhysicalSize::new(400, 1800));
+        crate::test_ui::save_bmp(&format!("{}/target/win-settings-bad.bmp", env!("CARGO_MANIFEST_DIR")), 400, 1800, &crate::test_ui::render(400, 1800));
+    }
+
+    /// Нажатие на строку раскрывает программу, кнопки внутри — для неё; второе нажатие закрывает.
+    #[test]
+    fn program_row_opens() {
+        let d = Driver::new(Page::Main);
+        d.click(100.0, 427.0);
+        assert_eq!(d.cfg().get_open_top(), "проводник");
+        assert!(d.cfg().get_list_hover(), "мышь над списком — порядок держим");
+        save("opened", &draw());
+        for x in (60..340).step_by(12) { d.click(x as f32, 487.0); }
+        let seen: std::collections::BTreeSet<String> = d.took().into_iter().collect();
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), ["toggle_exclude проводник", "trim_group проводник"]);
+        d.click(100.0, 427.0);
+        assert_eq!(d.cfg().get_open_top(), "");
+        d.point(100.0, 60.0);
+        assert!(!d.cfg().get_list_hover());
+    }
+
+    /// Всё на главной достаётся клавишей Tab, а «Свернуть» и «Закрыть» её не занимают.
+    #[test]
+    fn keyboard_reaches_everything() {
+        let at = |n: usize| {
+            let d = Driver::new(Page::Main);
+            d.tab(n);
+            d.key(Key::Return);
+            if d.cfg().get_page() != Page::Main { return format!("{:?}", d.cfg().get_page()); }
+            if d.cfg().get_open_top() != "" { return format!("открыть {}", d.cfg().get_open_top()); }
+            d.took().join(",")
+        };
+        let seen: Vec<String> = (1..=9).map(at).collect();
+        assert_eq!(seen, ["Settings", "Memory", "clean_now", "set_preset 0", "set_preset 1", "Areas", "Programs", "открыть microsoft edge", "открыть проводник"]);
+        // раскрыли — действия идут следом
+        let d = Driver::new(Page::Main);
+        d.tab(8); d.key(Key::Return); d.tab(1); d.key(Key::Return); d.tab(1); d.key(Key::Space);
+        assert_eq!(d.took(), ["trim_group microsoft edge", "toggle_exclude microsoft edge"]);
+    }
+
+    /// Список порога — с клавиатуры: открыть, выбрать, передумать; и мышью.
+    #[test]
+    fn dropdown_by_keyboard() {
+        let d = Driver::new(Page::Main);
+        let n = pick_values(Auto::default(), 0).iter().position(|v| *v == 90).unwrap() as i32;
+        d.tab(13); // после пяти программ
+        d.key(Key::Return); save("list", &draw());
+        d.key(Key::UpArrow); d.key(Key::UpArrow); d.key(Key::Return);
+        assert_eq!(d.took(), [format!("pick 0 {}", n - 2)]);
+        d.key(Key::DownArrow); d.key(Key::Home); d.key(Key::Return);
+        assert_eq!(d.took(), ["pick 0 0"], "фокус вернулся на поле, оно открылось снова");
+        d.key(Key::Space); d.key(Key::UpArrow); d.key(Key::Escape);
+        assert!(d.took().is_empty(), "Esc закрывает список, а не окно, и ничего не меняет");
+        d.click(293.0, 583.0);
+        d.key(Key::End); d.key(Key::Return);
+        assert_eq!(d.took().len(), 1, "мышью открыли, клавишами выбрали");
+    }
+
+    /// Поиск: текст в поле и отбор — одно и то же, крестик очищает, в новом окне поиск пустой.
+    #[test]
+    fn search_is_what_the_field_says() {
+        let d = Driver::new(Page::Programs);
+        d.click(200.0, 66.0);
+        for ch in ["e", "d"] { d.text(ch.into()); }
+        assert_eq!((d.cfg().get_search().as_str(), d.took().len()), ("ed", 2));
+        d.cfg().invoke_go(Page::Main); draw();
+        d.cfg().invoke_go(Page::Programs); draw();
+        assert_eq!(d.cfg().get_search(), "ed", "вернулись — текст на месте вместе с отбором");
+        d.click(400.0 - 21.0 - 17.0, 66.0);
+        assert_eq!((d.cfg().get_search().as_str(), d.took().len()), ("", 1));
+        assert_eq!(sample(true).global::<Cfg>().get_search(), "");
+    }
+
+    /// Из «Что чистить» и «О программе» возвращаемся туда, откуда пришли, и на то же место прокрутки.
+    #[test]
+    fn back_returns_to_the_same_place() {
+        let d = Driver::new(Page::Main);
+        d.click(282.0, 22.0);
+        assert_eq!(d.cfg().get_page(), Page::Settings);
+        d.point(5.0, 400.0);
+        let top = draw();
+        d.wheel(-300.0);
+        d.point(5.0, 60.0);
+        let scrolled = draw();
+        assert!(top != scrolled, "страница прокрутилась");
+        for page in [Page::Areas, Page::About] {
+            d.cfg().invoke_go(page); draw();
+            d.key(Key::Escape);
+            assert_eq!(d.cfg().get_page(), Page::Settings);
+            assert!(draw() == scrolled, "после {page:?} прокрутка сбилась");
+        }
+        d.key(Key::Escape);
+        assert_eq!(d.cfg().get_page(), Page::Main);
+        d.cfg().invoke_go(Page::About); draw();
+        d.key(Key::Escape);
+        assert_eq!(d.cfg().get_page(), Page::Main, "«О программе» открыли с главной");
+        d.key(Key::Escape);
+        assert_eq!(d.took(), ["close"], "Esc на главной закрывает окно");
+    }
+
+    /// Отклик виден в ту же секунду, как нажали, а не когда доиграет переход.
+    #[test]
+    fn press_is_visible_at_once() {
+        let d = Driver::new(Page::Main);
+        d.w.global::<Theme>().set_motion(true);
+        for (name, x, y) in [("ссылка", 335.0, 121.0), ("Очистить", 200.0, 236.0), ("шестерёнка", 282.0, 22.0), ("строка", 100.0, 463.0), ("режим", 290.0, 287.0), ("список", 293.0, 583.0), ("переключатель", 359.0, 583.0)] {
+            d.point(x, y);
+            draw(); crate::test_ui::pass(1000);
+            let hover = draw();
+            d.press(x, y);
+            let down = draw();
+            let most = hover.iter().zip(&down).map(|(a, b)| (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap()).max().unwrap();
+            assert!(most >= 12, "{name}: нажатие не видно ({most} из 255)");
+            d.point(5.0, 680.0);
+            d.send(slint::platform::WindowEvent::PointerReleased { position: slint::LogicalPosition::new(5.0, 680.0), button: slint::platform::PointerEventButton::Left });
+            crate::test_ui::pass(1000);
+        }
+        assert!(d.took().is_empty(), "увели мышь в сторону — ничего не нажалось");
+    }
+
+    /// Страница приезжает и уезжает; передумали на полпути — едет назад с того же места.
+    #[test]
+    fn pages_slide_and_turn_back() {
+        let d = Driver::new(Page::Main);
+        d.w.global::<Theme>().set_motion(true);
+        draw(); crate::test_ui::pass(1000);
+        let main = draw();
+        d.cfg().invoke_go(Page::Memory);
+        draw(); crate::test_ui::pass(60);
+        let going = draw(); save("sliding", &going);
+        crate::test_ui::pass(1000);
+        let memory = draw();
+        assert!(going != main && going != memory, "между страницами — движение");
+        d.cfg().invoke_back();
+        draw(); crate::test_ui::pass(60); draw();
+        d.cfg().invoke_go(Page::Memory);
+        let turned = draw();
+        assert!(turned != main && turned != memory, "развернулась с места, без рывка");
+        crate::test_ui::pass(1000);
+        assert!(draw() == memory);
+        d.cfg().invoke_back(); draw(); crate::test_ui::pass(1000);
+        assert!(draw() == main);
+        d.w.global::<Theme>().set_motion(false);
+        d.cfg().invoke_go(Page::Memory);
+        assert!(draw() == memory, "«Плавные переходы» выключены — сразу");
+    }
+
+    /// Чистить нечем (службы нет, отмечен только кэш): вместо пустой «Очистить» — установка службы и свои программы.
+    #[test]
+    fn stuck_offers_a_way_out() {
+        let d = Driver::new(Page::Main);
+        d.cfg().set_svc(2); d.cfg().set_system(false); d.cfg().set_stuck(true);
+        draw();
+        d.tab(3); d.key(Key::Return); d.tab(1); d.key(Key::Return);
+        assert_eq!(d.took(), ["install", "clean_own"]);
+        d.cfg().set_svc_wait(true); draw();
+        d.key(Key::Backtab); d.key(Key::Return);
+        assert!(!d.took().contains(&"install".to_string()), "второе окно UAC не просим");
+        // служба есть, но мы не администратор: чинить нечего, остаются свои программы
+        let d = Driver::new(Page::Main);
+        d.cfg().set_system(false); d.cfg().set_stuck(true);
+        draw();
+        d.tab(3); d.key(Key::Return);
+        assert_eq!(d.took(), ["clean_own"]);
+        // «Что чистить»: одно объяснение с кнопкой, области с замком не переключаются
+        let d = Driver::new(Page::Areas);
+        d.cfg().set_svc(2); d.cfg().set_system(false); d.cfg().set_areas(area_model(Areas::quick(), false, false));
+        draw();
+        d.tab(2); d.key(Key::Return);
+        assert_eq!(d.took(), ["install"]);
+        d.tab(3); d.key(Key::Return);
+        assert_eq!(d.took(), ["toggle_area 4"], "сразу к «Вашим программам», мимо замков");
+    }
+
+    #[test]
+    fn verdict_is_honest() {
+        let v = |freed: u64, whole| verdict(&app::LastClean { freed, was: 0, whole, at: std::time::Instant::now() });
+        assert_eq!(v(2 << 30, true), ("Освобождено 2\u{a0}ГБ".into(), 1));
+        assert_eq!(v(1000, true), ("Лишнего не нашлось".into(), 3));
+        assert_eq!(v(2 << 30, false), ("Освобождено 2\u{a0}ГБ, но не всё".into(), 2));
+        assert_eq!(v(0, false), ("Очистить не получилось".into(), 2));
+        assert!(!offer(new_version()).contains("0.6.1"), "номер уже стоит в заголовке строки");
+    }
+
+    /// Строки обновляются на месте, раскрытые процессы вставляются в середину — остальные строки те же.
+    #[test]
+    fn rows_change_in_place() {
+        let r = |key: &str, pid, child| ProcItem { key: key.into(), pid, child, ..Default::default() };
+        let m = sync(Default::default(), vec![r("a", 1, false), r("b", 2, false), r("c", 3, false)]);
+        let seen = |m: &ModelRc<ProcItem>| m.iter().map(|r| format!("{}{}{}", r.key, r.pid, if r.child { "-" } else { "" })).collect::<Vec<_>>();
+        for want in [
+            vec![r("a", 1, false), r("b", 2, false), r("b", 2, true), r("b", 7, true), r("c", 3, false)],
+            vec![r("a", 1, false), r("b", 2, false), r("b", 7, true), r("c", 3, false)],
+            vec![r("c", 3, false)],
+            vec![],
+            vec![r("x", 9, false), r("a", 1, false)],
+        ] {
+            let was = m.clone();
+            let m = sync(m.clone(), want.clone());
+            assert_eq!(m, was, "модель та же");
+            assert_eq!(seen(&m), want.iter().map(|r| format!("{}{}{}", r.key, r.pid, if r.child { "-" } else { "" })).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn number_on_the_right_is_the_sorted_one() {
+        const MB: u64 = 1 << 20;
+        let s = |sort| sizes(300 * MB, 200 * MB, 100 * MB, sort).0;
+        assert_eq!([s(0), s(1), s(2), s(3)], ["200\u{a0}МБ", "300\u{a0}МБ", "200\u{a0}МБ", "100\u{a0}МБ"]);
     }
 
     /// Окно и меню на живом экране: `cargo test --bin RustyRAM -- --ignored live` → target/live-*.bmp.
@@ -848,22 +1187,24 @@ mod tests {
         let theme = |a: &Shared, b: u8| a.borrow_mut().settings.appearance.brightness = b;
         let me = || frame::hwnd_of(win().unwrap().window());
         let go = |p| win().unwrap().global::<Cfg>().invoke_go(p);
+        let click = |x, y| {
+            use slint::platform::{PointerEventButton::Left, WindowEvent::*};
+            let position = slint::LogicalPosition::new(x, y);
+            for e in [PointerMoved { position }, PointerPressed { position, button: Left }, PointerReleased { position, button: Left }] { win().unwrap().window().dispatch_event(e); }
+        };
         // шаги по очереди: что сделать и через сколько мс — следующий
         let a = app.clone();
         let steps: Vec<(u64, Box<dyn Fn()>)> = vec![
-            (900, { let a = a.clone(); Box::new(move || { theme(&a, 1); open(&a, Page::Main); crate::test_ui::on_top(me()) }) }),
+            (1500, { let a = a.clone(); Box::new(move || { theme(&a, 1); open(&a, Page::Main); crate::test_ui::on_top(me()) }) }),
+            (400, Box::new(move || { shot("main", me(), DARK); win().unwrap().global::<Cfg>().set_stuck(false) })),
             // раскрытый список порога: у него свои скруглённые углы
-            (400, Box::new(move || {
-                shot("main", me(), DARK);
-                let position = slint::LogicalPosition::new(170.0, 600.0);
-                let button = slint::platform::PointerEventButton::Left;
-                for e in [slint::platform::WindowEvent::PointerMoved { position }, slint::platform::WindowEvent::PointerPressed { position, button },
-                    slint::platform::WindowEvent::PointerReleased { position, button }] { win().unwrap().window().dispatch_event(e); }
-            })),
+            (200, Box::new(move || click(293.0, 583.0))),
             (300, Box::new(move || { shot("list", me(), DARK); win().unwrap().window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: slint::platform::Key::Escape.into() }) })),
             (200, Box::new(move || go(Page::Programs))),
-            (400, Box::new(move || { shot("programs", me(), DARK); go(Page::Settings) })),
-            (400, Box::new(move || { shot("settings", me(), DARK); go(Page::Memory) })),
+            (400, Box::new(move || { shot("programs", me(), DARK); click(100.0, 194.0) })),
+            (400, Box::new(move || { shot("program-open", me(), DARK); assert!(OPEN.with(|o| o.borrow().len() == 1)); go(Page::Settings) })),
+            (400, Box::new(move || { shot("settings", me(), DARK); go(Page::Areas) })),
+            (400, Box::new(move || { shot("areas", me(), DARK); go(Page::Memory) })),
             (400, { let a = a.clone(); Box::new(move || { shot("memory", me(), DARK); theme(&a, 2); open(&a, Page::Main) }) }),
             // щелчок по значку при окне впереди закрывает его
             (200, { let a = a.clone(); Box::new(move || { shot("main-light", me(), LIGHT); FOCUS.with(|f| f.set((true, None))); toggle(&a); assert!(win().is_none()) }) }),
@@ -916,11 +1257,14 @@ mod tests {
 
     #[test]
     fn hint_by_service() {
-        assert_eq!(hint(2, false, true), "Без службы очищаются только ваши программы");
-        assert_eq!(hint(2, false, false), "");
-        assert_eq!(hint(1, true, true), "");
-        assert!(hint(1, false, true).contains("администратор"));
-        assert_eq!(hint(6, true, false), "Служба новее программы — обновите программу");
+        let own = Areas { own_ws: true, ..Areas::default() };
+        assert_eq!(hint(2, false, Areas::deep(), false), "Без службы очистятся только программы");
+        assert_eq!(hint(2, false, own, false), "", "программы чистим и сами");
+        assert_eq!(hint(2, false, Areas::deep(), true), "", "с правами администратора служба не нужна");
+        assert_eq!(hint(1, true, Areas::deep(), false), "");
+        assert!(hint(1, false, Areas::deep(), false).contains("служба"));
+        assert!(hint(6, true, Areas::deep(), false).contains("обновите"));
+        assert!(hint(1, true, Areas::default(), true).contains("Ничего не отмечено"));
     }
 
     #[test]
@@ -962,6 +1306,7 @@ mod tests {
     fn dropdown_values() {
         assert_eq!(choices(THRESHOLDS, 88), [0, 60, 70, 75, 80, 85, 88, 90, 95]);
         assert_eq!(choices(COOLDOWNS, 5), COOLDOWNS);
+        assert!(!pick_values(Auto::default(), 0).contains(&0), "в окне выключает переключатель, а не строка «выкл»");
         assert_eq!(label(0, "%"), "выкл");
         assert_eq!(label(90, "%"), "90 %");
         assert_eq!(label(120, "мин"), "2 ч");
@@ -972,6 +1317,10 @@ mod tests {
         assert!(!off.threshold_on && off.enabled, "таймер ещё работает");
         let none = picked(off, 2, 0);
         assert!(!none.enabled && none.every_min == 0, "всё выключено");
+        // выключили таймер — в списке остаётся прежнее значение, к нему и вернёмся
+        let was = picked(picked(Auto::default(), 2, 45), 2, 0);
+        assert_eq!((current(was, 2), shown(was, 2)), (0, 45));
+        assert_eq!(shown(Auto { threshold_on: false, threshold_pct: 75, ..Auto::default() }, 0), 75);
         assert_eq!(picked(Auto::default(), 1, 15).cooldown_min, 15);
         assert_eq!(current(Auto { threshold_on: false, ..Auto::default() }, 0), 0);
     }
@@ -983,7 +1332,7 @@ mod tests {
         let no_svc = area_rows(a, false, true);
         assert_eq!(no_svc.len(), 6);
         let st = find(&no_svc, "all_ws");
-        assert!(st.locked && !st.checked && st.hint.starts_with("Нужна служба"), "недоступное — с замком и без галочки");
+        assert!(st.locked && !st.checked && st.hint == "Нужна служба", "недоступное — с замком и без галочки");
         assert!(!find(&no_svc, "own_ws").locked && find(&no_svc, "own_ws").checked);
         let user = area_rows(a, true, false);
         assert_eq!(find(&user, "all_ws").hint, "Только для администратора");

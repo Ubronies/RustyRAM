@@ -25,10 +25,10 @@ component TitleBar inherits Rectangle {
         }
         if root.home: IconButton { y: 6px; glyph: "\u{E713}"; label: "Настройки"; clicked => { Cfg.go(Page.settings); } }
         HorizontalLayout {
-            IconButton { width: 46px; height: root.height; border-radius: 0; glyph: "\u{E921}"; glyph-size: 10px; label: "Свернуть"; clicked => { Cfg.minimize(); } }
+            IconButton { width: 46px; height: root.height; corner: 0; tab-stop: false; glyph: "\u{E921}"; glyph-size: 10px; label: "Свернуть"; clicked => { Cfg.minimize(); } }
             IconButton {
-                width: 46px; height: root.height; border-radius: 0; border-top-right-radius: Theme.radius;
-                glyph: "\u{E8BB}"; glyph-size: 10px; label: "Закрыть"; hover: #c42b1c; hover-ink: white;
+                width: 46px; height: root.height; corner: 0; top-right: Theme.radius;
+                tab-stop: false; glyph: "\u{E8BB}"; glyph-size: 10px; label: "Закрыть"; hover: #c42b1c; down: #a1241a; hover-ink: white;
                 clicked => { Cfg.close(); }
             }
         }
@@ -37,22 +37,49 @@ component TitleBar inherits Rectangle {
 
 component Footer inherits Rectangle {
     height: 42px;
-    Rectangle { y: 0; height: 1px; x: 1px; width: parent.width - 2px; background: Theme.separator; }
+    Rectangle { y: 0; height: 1px; background: Theme.separator; }
+    HorizontalLayout { padding-left: 20px; padding-right: 20px; spacing: 12px; @children }
+}
+
+component MainFooter inherits Footer {
     HorizontalLayout {
-        padding-left: 20px; padding-right: 20px; spacing: 12px;
-        if Cfg.page == Page.main && Cfg.svc-fix == "": Caption { text: Cfg.svc-text; vertical-alignment: center; wrap: no-wrap; }
-        if Cfg.page == Page.main && Cfg.svc-fix != "": Link { text: Cfg.svc-fix; label: Cfg.svc-text + ". " + Cfg.svc-fix; font-size: Theme.caption; clicked => { Cfg.fix-service(); } }
-        if Cfg.page == Page.main: Caption {
-            horizontal-stretch: 1; horizontal-alignment: right; vertical-alignment: center; wrap: no-wrap; overflow: elide;
-            text: Cfg.last-freed != "" ? "Освобождено " + Cfg.last-freed + " " + Cfg.last-ago : "Всего освобождено " + Cfg.freed-text;
-        }
-        if Cfg.page == Page.programs: Caption { text: Cfg.proc-footer; vertical-alignment: center; wrap: no-wrap; overflow: elide; }
-        if Cfg.page == Page.settings: Link { text: "Версия " + Cfg.version; label: "О программе, версия " + Cfg.version; font-size: Theme.caption; clicked => { Cfg.go(Page.about); } }
-        if Cfg.page == Page.settings: Rectangle { horizontal-stretch: 1; }
-        if Cfg.page == Page.settings: Link {
-            text: Cfg.update-ready != "" ? "Обновить до " + Cfg.update-ready : "Проверить обновления"; font-size: Theme.caption;
-            clicked => { Cfg.go(Page.about); if Cfg.update-ready == "" { Cfg.check-updates(); } }
-        }
+        spacing: 8px;
+        if Cfg.svc-fix != "" || Cfg.svc == 6: Rectangle { width: 8px; Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.yellow; } }
+        // если служба мешает чистить, кнопка для неё уже стоит на странице
+        if Cfg.svc-fix == "" || Cfg.stuck || Cfg.svc-wait: Caption { text: Cfg.svc-wait ? "Ждём ответа Windows…" : Cfg.svc-text; vertical-alignment: center; wrap: no-wrap; }
+        if Cfg.svc-fix != "" && !Cfg.stuck && !Cfg.svc-wait: VerticalLayout { alignment: center; Link { text: Cfg.svc-fix; label: Cfg.svc-text + ". " + Cfg.svc-fix; font-size: Theme.caption; clicked => { Cfg.fix-service(); } } }
+    }
+    Caption {
+        horizontal-stretch: 1; horizontal-alignment: right; vertical-alignment: center; wrap: no-wrap; overflow: elide;
+        text: Cfg.stuck ? "Всего " + Cfg.freed-text : Cfg.last-freed != "" && Cfg.result-kind == 0 ? "Освобождено " + Cfg.last-freed + " " + Cfg.last-ago
+            : "Всего освобождено " + Cfg.freed-text;
+    }
+}
+
+component SettingsFooter inherits Footer {
+    VerticalLayout { alignment: center; Link { text: "О программе, " + Cfg.version; label: "О программе, версия " + Cfg.version; go: true; font-size: Theme.caption; clicked => { Cfg.go(Page.about); } } }
+    Rectangle { horizontal-stretch: 1; }
+    VerticalLayout { alignment: center; Link {
+        text: Cfg.update-ready != "" ? "Обновить до " + Cfg.update-ready : "Проверить обновления"; font-size: Theme.caption;
+        clicked => { Cfg.go(Page.about); if Cfg.update-ready == "" { Cfg.check-updates(); } }
+    } }
+}
+
+// Страница поверх той, с которой её открыли: приезжает справа и туда же уезжает. t — насколько она уже здесь, 0..1;
+// едет от того места, где стоит, поэтому передумать можно на ходу. Фон непрозрачный и на месте, движется содержимое.
+component Sheet inherits Rectangle {
+    in property <float> t: 1;
+    background: Theme.backdrop;
+    border-bottom-left-radius: Theme.radius - 1px;
+    border-bottom-right-radius: Theme.radius - 1px;
+    opacity: min(1, root.t * 2); // проявляется раньше, чем доедет: тексты двух страниц не мешаются
+    clip: true;
+    // под мышью — эта страница, а не та, что под ней
+    TouchArea { }
+    Rectangle {
+        x: (1 - root.t) * 48px;
+        width: parent.width;
+        VerticalLayout { @children }
     }
 }
 
@@ -63,7 +90,7 @@ export component MainWindow inherits Window {
     background: transparent;
     default-font-family: Theme.font;
     // размер повторён в src/window.rs (SIZE); на маленьком экране окно ниже, страница прокручивается
-    in property <length> fit-height: 690px;
+    in property <length> fit-height: 732px;
     width: 400px;
     height: fit-height;
     forward-focus: keys;
@@ -71,6 +98,17 @@ export component MainWindow inherits Window {
     property <bool> dark: Theme.dark;
     changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
     init => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
+
+    // насколько страница открыта, 0..1; «Настройки» остаются под «Что чистить» и «О программе», если открыли оттуда
+    property <Page> page: Cfg.page;
+    property <float> programs: page == Page.programs ? 1 : 0;
+    property <float> settings: page == Page.settings || ((page == Page.areas || page == Page.about) && Cfg.from == Page.settings) ? 1 : 0;
+    property <float> memory: page == Page.memory ? 1 : 0;
+    property <float> areas: page == Page.areas ? 1 : 0;
+    property <float> about: page == Page.about ? 1 : 0;
+    animate programs, settings, memory, areas, about { duration: Theme.normal; easing: ease-out; }
+    // клавиатура не остаётся на кнопке, которой уже не видно
+    changed page => { keys.focus(); }
 
     Rectangle {
         background: Theme.backdrop;
@@ -85,17 +123,22 @@ export component MainWindow inherits Window {
                 accept
             }
             VerticalLayout {
+                padding: 1px;
                 TitleBar { }
                 Rectangle {
                     vertical-stretch: 1;
-                    if Cfg.page == Page.main: Scroll { MainPage { } }
-                    if Cfg.page == Page.programs: Scroll { ProgramsPage { } }
-                    if Cfg.page == Page.settings: Scroll { SettingsPage { } }
-                    if Cfg.page == Page.areas: Scroll { AreasPage { } }
-                    if Cfg.page == Page.memory: Scroll { MemoryPage { } }
-                    if Cfg.page == Page.about: Scroll { AboutPage { } }
+                    // главная лежит под всеми; закрытая целиком страница не рисуется и не ловит Tab
+                    Sheet {
+                        visible: max(root.programs, root.settings, root.memory, root.areas, root.about) < 1;
+                        Scroll { MainPage { } }
+                        MainFooter { }
+                    }
+                    if root.programs > 0: Sheet { t: root.programs; Scroll { ProgramsPage { } } Footer { Caption { text: Cfg.proc-footer; vertical-alignment: center; wrap: no-wrap; overflow: elide; } } }
+                    if root.settings > 0: Sheet { t: root.settings; visible: max(root.areas, root.about) < 1; Scroll { SettingsPage { } } SettingsFooter { } }
+                    if root.memory > 0: Sheet { t: root.memory; Scroll { MemoryPage { } } }
+                    if root.areas > 0: Sheet { t: root.areas; Scroll { AreasPage { } } }
+                    if root.about > 0: Sheet { t: root.about; Scroll { AboutPage { } } }
                 }
-                if Cfg.page == Page.main || Cfg.page == Page.programs || Cfg.page == Page.settings: Footer { }
             }
         }
     }

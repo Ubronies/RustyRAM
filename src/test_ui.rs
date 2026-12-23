@@ -5,6 +5,8 @@ use std::rc::Rc;
 
 thread_local! {
     static LAST: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
+    /// время в тестах стоит, пока его не подвинут: `pass`
+    static NOW: std::cell::Cell<std::time::Duration> = const { std::cell::Cell::new(std::time::Duration::ZERO) };
 }
 
 struct TestPlatform;
@@ -14,6 +16,13 @@ impl slint::platform::Platform for TestPlatform {
         LAST.with(|l| *l.borrow_mut() = Some(w.clone()));
         Ok(w)
     }
+    fn duration_since_start(&self) -> std::time::Duration { NOW.with(|n| n.get()) }
+}
+
+/// Прошло `ms`: таймеры и движение в окнах.
+pub fn pass(ms: u64) {
+    NOW.with(|n| n.set(n.get() + std::time::Duration::from_millis(ms)));
+    slint::platform::update_timers_and_animations();
 }
 
 /// Вызвать до создания первого окна в тесте (повторно — без вреда).

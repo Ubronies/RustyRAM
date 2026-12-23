@@ -19,8 +19,10 @@ export global Theme {
     out property <color> solid: dark ? #1f1f1f : #ffffff; // выпадающие списки
     out property <color> control: dark ? #1f1f1f : #ffffff; // кнопки, поля
     out property <color> control-stroke: dark ? #3a3a3a : #cfcfcf;
+    out property <color> field-stroke: dark ? #5a5a5a : #a8a8a8; // поля и списки: видно, что сюда можно нажать
     out property <color> subtle: dark ? #1f1f1f : #eeeeee; // наведение
     out property <color> subtle-pressed: dark ? #2a2a2a : #e2e2e2;
+    out property <color> chosen: dark ? #383838 : #e2e2e2; // выбранное в переключателе вариантов
     out property <color> track: dark ? #2e2e2e : #dedede;
     out property <color> strong-stroke: dark ? #9a9a9a : #767676; // ободки переключателей
     out property <color> separator: dark ? #242424 : #e6e6e6;
@@ -37,12 +39,14 @@ export global Theme {
     out property <color> on-fill: #ffffff;
     out property <color> accent: dark ? #76b9ed : #005a9e;
     out property <color> accent-hover: dark ? #a6d8ff : #004275;
+    out property <color> accent-pressed: dark ? #4f9bd6 : #0078d7;
 
     // состояния
     out property <color> green: dark ? #7fbf95 : #2f7048;
     out property <color> yellow: dark ? #d8c98c : #6b5a10;
     out property <color> red: dark ? #e79a9a : #b3333f;
     out property <color> bar-red: dark ? #c06060 : #b3333f;
+    out property <color> bar-yellow: dark ? #b39b3c : #8a7414;
     // щит UAC из Windows (ставит Rust); пусто — рисуем знак шрифтом
     in property <image> shield;
 
@@ -59,7 +63,8 @@ export global Theme {
     out property <length> radius: 8px;
     out property <length> radius-control: 5px;
 
-    // движение
+    // движение: мелочи (цвет, список), страница, полоса памяти. Нажатие — всегда сразу, без перехода
     out property <duration> quick: animated ? 140ms : 0ms;
-    out property <duration> normal: animated ? 220ms : 0ms;
+    out property <duration> normal: animated ? 200ms : 0ms;
+    out property <duration> slow: animated ? 450ms : 0ms;
 }

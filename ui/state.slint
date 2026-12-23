@@ -3,10 +3,11 @@
 // tier: 0 — безопасно, 1 — заметно, 2 — будут тормоза; locked — без службы или прав не почистить
 export struct AreaRow { title: string, text: string, checked: bool, locked: bool, hint: string, tier: int }
 // Строка — программа целиком (все процессы одного exe, key — имя exe строчными) или, если раскрыта, её процесс (child).
-// ws — сколько в ОЗУ сейчас, mb — сколько выделено; badge — итог «Поджать» на несколько секунд
+// size — число справа (то, по чему список упорядочен), info — остальные числа словами
+// badge — итог «Выгрузить лишнее» на несколько секунд
 // excluded — в белом списке: автоочистка и общая очистка её не выгружают.
 export struct ProcItem { pid: int, key: string, name: string, count: int, child: bool, expanded: bool, excluded: bool,
-    mb: string, ws: string, swap: string, leak: bool, badge: string, badge-ok: bool, icon: image }
+    size: string, info: string, leak: bool, badge: string, badge-ok: bool, icon: image }
 // выпадающий список: подписи и выбранный номер
 export struct Pick { options: [string], index: int }
 // занято: «10,5 из 15,3 ГБ», свободно: «4,8 ГБ», доля 0..1 и она же в процентах
@@ -19,15 +20,15 @@ export global Cfg {
 
     // Страницы. «Что чистить» открывают и с главной, и из настроек — «Назад» вернёт откуда пришли.
     in-out property <Page> page: Page.main;
-    property <Page> from: Page.main;
+    out property <Page> from: Page.main;
     callback page-changed();
     public function go(p: Page) {
-        if p == Page.areas { self.from = self.page; }
+        if p == Page.areas || p == Page.about { self.from = self.page == Page.settings ? Page.settings : Page.main; }
         self.page = p;
         self.page-changed();
     }
     public function back() {
-        self.go(self.page == Page.about ? Page.settings : self.page == Page.areas ? self.from : Page.main);
+        self.go(self.page == Page.about || self.page == Page.areas ? self.from : Page.main);
     }
 
     // Окно
@@ -38,6 +39,9 @@ export global Cfg {
     // Память; level: 0 — норма, 1 — много, 2 — почти кончилась
     in property <int> level;
     in property <Usage> ram;
+    // те же «занято из» числами: заголовок пересчитывается плавно, вместе с полосой
+    in property <float> used-gb;
+    in property <string> total-gb;
     in property <Usage> swap;
     in property <bool> has-swap;
     in property <Usage> cache;
@@ -50,10 +54,18 @@ export global Cfg {
     // итог последней очистки: «2,4 ГБ», «5 мин назад»
     in property <string> last-freed;
     in property <string> last-ago;
+    // первые секунды после очистки — под полосой: 0 — нет, 1 — всё вышло, 2 — не всё, 3 — лишнего не было;
+    // was — сколько было занято до неё (доля 0 — не показывать)
+    in property <string> result;
+    in property <int> result-kind;
+    in property <float> was-share;
+    in property <string> was-text;
 
-    // Программы: top — пять самых больших на главной; пока мышь над ними, порядок не меняется
+    // Программы: top — пять самых больших на главной, open-top — какая из них раскрыта;
+    // пока мышь над списком, порядок не меняется
     in property <[ProcItem]> top;
-    in-out property <bool> top-hover;
+    in-out property <string> open-top;
+    in-out property <bool> list-hover;
     in property <[ProcItem]> procs;
     // 0 — все, 1 — тяжёлые, 2 — браузеры, 3 — свёрнутые
     in property <int> chip;
@@ -66,26 +78,37 @@ export global Cfg {
     in property <int> proc-sort: 2;
     in property <bool> proc-asc;
     in property <string> proc-footer;
+    in-out property <string> search;
     callback sort-procs(int);
-    callback filter-procs(string);
+    callback filter-procs();
 
     // Очистка: 0 — безопасная, 1 — глубокая, 2 — своя; estimate — «~1,8 ГБ», сколько обычно освобождает режим
     in property <int> preset;
     in property <string> estimate;
+    in property <float> est-share; // то же долей всей памяти — хвост полосы
     in property <[AreaRow]> areas;
     in property <bool> busy;
     in property <string> clean-note;
+    in property <bool> note-bad; // замечание об ошибке, а не подсказка
+    // system — кэш Windows можно чистить вручную (служба и права на месте);
+    // stuck — нельзя, а отмечен только он: кнопка ничего бы не сделала
+    in property <bool> system: true;
+    in property <bool> stuck;
+    in property <bool> auto-idle; // и автоочистке без службы чистить нечего
     callback set-preset(int);
     callback toggle-area(int);
     callback clean-now();
+    callback clean-own();
 
     // Автоочистка: одни правила на программу и службу. Списки порога, паузы и таймера (по порядку);
-    // threshold 0 — выключен, last-threshold — какой вернуть переключателем
+    // threshold 0 — выключен, last-threshold — какой вернуть переключателем; timer — чистим ли по таймеру
     in property <[Pick]> picks;
     callback pick(int, int);
     in property <int> threshold;
     in property <int> last-threshold: 90;
     callback set-threshold(int);
+    in property <bool> timer;
+    callback set-timer(bool);
     in-out property <bool> fullscreen;
     in-out property <bool> battery;
     in property <string> hotkey;
@@ -97,9 +120,10 @@ export global Cfg {
     in-out property <bool> autostart;
     callback changed();
 
-    // Служба: 0 — проверяю, 1 — работает, 2 — не установлена, 3 — устарела, 4 — не отвечает, 5 — устанавливаю,
-    // 6 — новее программы, 7 — остановлена
+    // Служба: 0 — проверяю, 1 — работает, 2 — не установлена, 3 — устарела, 4 — не отвечает,
+    // 6 — новее программы, 7 — остановлена; svc-wait — ждём окно UAC, состояние пока прежнее
     in property <int> svc;
+    in property <bool> svc-wait;
     out property <bool> has-service: svc == 1 || svc == 3 || svc == 4 || svc == 6 || svc == 7;
     in property <bool> admin;
     // программа запущена с правами администратора; пользователь — администратор; «без UAC» включено
@@ -108,17 +132,17 @@ export global Cfg {
     in property <bool> admin-start;
     callback restart-admin();
     callback set-admin-start(bool);
-    // служба чистит по другим правилам — кнопка «Передать службе»; режим: true — служба
+    // служба чистит по другим правилам — кнопка «Передать»
     in property <bool> svc-dirty;
     callback apply-service();
-    callback set-mode(bool);
+    callback remove-service();
     in property <string> svc-note;
     in property <string> svc-log;
     callback install();
     callback start-service();
     callback open-log();
     out property <string> svc-text: svc == 1 ? "Служба работает" : svc == 2 ? "Служба не установлена" : svc == 3 ? "Служба устарела"
-        : svc == 4 ? "Служба не отвечает" : svc == 5 ? "Подождите…" : svc == 6 ? "Служба новее программы"
+        : svc == 4 ? "Служба не отвечает" : svc == 6 ? "Служба новее программы"
         : svc == 7 ? "Служба остановлена" : "Проверка службы…";
     // чем помочь службе одной кнопкой; пусто — помогать не нужно
     out property <string> svc-fix: svc == 2 ? "Установить службу" : svc == 3 ? "Обновить службу" : svc == 4 ? "Переустановить службу"

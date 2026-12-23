@@ -21,36 +21,40 @@ use std::time::Duration;
 
 const MB: u64 = 1024 * 1024;
 
-/// Итог очистки для уведомления.
-pub struct Cleaned { pub freed: u64, pub failed: Vec<String>, pub note: Option<&'static str> }
+/// Итог очистки. `was` — сколько было занято до неё; `done` — хоть что-то почистили (без службы и прав
+/// кэш Windows не чистится, и «освобождённое» было бы случайным колебанием).
+pub struct Cleaned { pub was: u64, pub freed: u64, pub failed: Vec<String>, pub note: Option<&'static str>, pub done: bool }
 
 /// Очистить по галочкам: системное — через службу, если она есть и мы админ; свои процессы — сами.
 /// Блокирует: звать из фонового потока.
 pub fn clean_now(areas: Areas, exclude: &[String]) -> Cleaned {
-    let before = mem::status().avail;
+    let before = mem::status();
+    let own = areas.own_ws || areas.all_ws;
     let mut failed = vec![];
     let mut note = None;
+    let mut done = own;
+    if !own && !areas.needs_service() { note = Some("Ничего не отмечено: выберите, что чистить"); }
     if areas.needs_service() {
         match Conn::open(TIMEOUT) {
             Ok(mut c) if c.is_admin() => match c.clean(areas) {
-                Ok(Response::Cleaned { failed: f, .. }) => failed = f,
-                Ok(r) => failed.push(format!("служба: {r:?}")),
-                Err(e) => failed.push(format!("служба: {e:?}")),
+                Ok(Response::Cleaned { failed: f, .. }) => { failed = f; done = true; }
+                r => { applog::log(&format!("очистка: служба ответила {r:?}")); note = Some("Служба не ответила, кэш Windows не очищен"); }
             },
             // службы нет (или она нам не доверяет), а права есть — чистим всё сами
-            _ if rustyram::winsys::is_elevated() => failed = clean::system(areas, exclude).failed.into_iter().map(String::from).collect(),
-            Ok(_) => note = Some("Системную очистку делает служба сама; вручную — только администратор"),
-            Err(SvcErr::Outdated { .. }) => note = Some("Служба устарела — переустановите её"),
-            Err(SvcErr::Newer { .. }) => note = Some("Служба новее программы — обновите программу"),
-            Err(_) => note = Some("Без службы очищаются только ваши программы"),
+            _ if rustyram::winsys::is_elevated() => { failed = clean::system(areas, exclude).failed.into_iter().map(String::from).collect(); done = true; }
+            Ok(_) => note = Some("Кэш Windows служба чистит сама, вручную это может только администратор"),
+            Err(SvcErr::Outdated { .. }) => note = Some("Служба устарела, кэш Windows не очищен"),
+            Err(SvcErr::Newer { .. }) => note = Some("Служба новее программы, кэш Windows не очищен"),
+            Err(_) => note = Some("Без службы кэш Windows не очистить"),
         }
     }
-    if areas.own_ws || areas.all_ws { clean::own_processes(exclude); }
-    Cleaned { freed: mem::status().avail.saturating_sub(before), failed, note }
+    if own { clean::own_processes(exclude); }
+    let freed = if done { mem::status().avail.saturating_sub(before.avail) } else { 0 };
+    Cleaned { was: before.used(), freed, failed, note, done }
 }
 
 /// Служба для экрана: (0 — проверяю, 1 — работает, 2 — не установлена, 3 — устарела, 4 — не отвечает,
-/// 6 — новее программы; служба считает нас админом). 5 — «устанавливаю» — ставит сам экран.
+/// 6 — новее программы, 7 — остановлена; служба считает нас админом).
 /// Блокирует до 2 с: звать из фонового потока.
 pub fn service_state() -> (i32, bool) {
     let r = Conn::open(TIMEOUT).map(|c| (c.version().to_string(), c.is_admin()));
@@ -131,6 +135,21 @@ mod tests {
         assert_eq!(state_of(Err(SvcErr::Outdated { service: "0.0.1".into() }), "0.1.2", true), (3, false));
     }
 
+    /// Чистить нечем — не выдаём за «освобождено» случайное колебание памяти.
+    #[test]
+    fn nothing_done_is_not_freed() {
+        let r = clean_now(Areas::default(), &[]);
+        assert!(!r.done && r.freed == 0 && r.note.is_some());
+    }
+
+    #[test]
+    fn trouble_is_told() {
+        let r = |failed: &[&str], note| Cleaned { was: 0, freed: 0, failed: failed.iter().map(|s| s.to_string()).collect(), note, done: true };
+        assert_eq!(trouble(&r(&[], None)), "");
+        assert_eq!(trouble(&r(&["Кэш реестра"], None)), "Не очистилось: Кэш реестра");
+        assert_eq!(trouble(&r(&[], Some("Без службы"))), "Без службы");
+    }
+
     #[test]
     fn offer_once_per_version() {
         assert!(offer_update(3, "", "0.1.3"));
@@ -160,9 +179,12 @@ pub struct App {
     was_fullscreen: bool,
     /// после «Поджать»: pid → (отметка, удалось, когда) — видно в окне несколько секунд
     pub trimmed: HashMap<u32, (String, bool, Instant)>,
-    /// последняя очистка: (освобождено байт, когда)
-    pub last_clean: Option<(u64, Instant)>,
+    pub last_clean: Option<LastClean>,
 }
+
+/// Последняя очистка: освобождено и было занято до неё (байт), всё ли получилось, когда.
+#[derive(Clone, Copy)]
+pub struct LastClean { pub freed: u64, pub was: u64, pub whole: bool, pub at: Instant }
 
 /// Сколько секунд держится отметка «−640 МБ» у строки.
 const BADGE_S: u64 = 8;
@@ -188,7 +210,7 @@ impl App {
 
     /// Итог последней очистки для окон: («2,4 ГБ», «5 мин назад»); не было — пусто.
     pub fn last_clean_text(&self) -> (String, String) {
-        self.last_clean.map_or_else(Default::default, |(b, at)| (frame::fmt_size(b), frame::ago(at.elapsed().as_secs())))
+        self.last_clean.map_or_else(Default::default, |c| (frame::fmt_size(c.freed), frame::ago(c.at.elapsed().as_secs())))
     }
 }
 
@@ -273,7 +295,7 @@ fn tick(app: &Shared) {
     let lvl = trayicon::level(st.load_pct, a.settings.warn_pct, a.settings.danger_pct);
     let ap = a.settings.appearance.clamped();
     // эмблема с искоркой — пару секунд после очистки
-    let spark = a.last_clean.is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(3));
+    let spark = a.last_clean.is_some_and(|c| c.at.elapsed() < Duration::from_secs(3));
     let look = trayicon::Look { logo: ap.tray == 0, frame: ap.tray_frame, spark };
     let key = (st.load_pct.min(99), lvl, tray::light_taskbar(), look);
     if a.last_icon != Some(key) {
@@ -281,7 +303,7 @@ fn tick(app: &Shared) {
         tray::set_status(trayicon::render(key.0, lvl, tray::icon_size(), key.2, look), &trayicon::tip(&st));
     }
     drop(a);
-    if auto_clean { start_clean_with(app, true); }
+    if auto_clean { let areas = app.borrow().settings.areas.for_auto(); start_clean_with(app, areas, true); }
     window::refresh(app);
 }
 
@@ -310,11 +332,12 @@ fn auto_tick(a: &mut App, load_pct: u8) -> bool {
 /// Служба отвечает? В фоне, итог — в `App.svc_up`. Устарела — один раз за запуск предложить обновить.
 fn probe_service() {
     std::thread::spawn(|| {
-        let (state, _) = service_state();
+        let (state, admin) = service_state();
         // устаревшая или новая служба всё равно работает и чистит сама — второй автоочистки не нужно
         let up = matches!(state, 1 | 3 | 6);
         let _ = slint::invoke_from_event_loop(move || APP.with(|a| if let Some(a) = a.borrow().as_ref() {
             a.borrow_mut().svc_up = up;
+            window::set_service(a, state, admin);
             let ask = offer_update(state, &a.borrow().settings.svc_update_declined, env!("CARGO_PKG_VERSION"));
             if ask && !OFFERED.with(|o| o.replace(true)) { update_service(); }
         }));
@@ -416,15 +439,18 @@ fn on_cmd(app: &Shared, cmd: TrayCmd) {
     }
 }
 
-pub fn start_clean(app: &Shared) { start_clean_with(app, false); }
+pub fn start_clean(app: &Shared) { let areas = app.borrow().settings.areas; start_clean_with(app, areas, false); }
 
-/// `auto` — автоочистка: без «тормозных» областей.
-fn start_clean_with(app: &Shared, auto: bool) {
-    let (areas, exclude) = {
+/// Только свои программы, что бы ни было отмечено: это работает и без службы.
+pub fn start_clean_own(app: &Shared) { start_clean_with(app, Areas { own_ws: true, ..Default::default() }, false); }
+
+/// `auto` — почистили сами, без просьбы: если чистить было нечем, молчим.
+fn start_clean_with(app: &Shared, areas: Areas, auto: bool) {
+    let exclude = {
         let mut a = app.borrow_mut();
         if a.busy { return; }
         a.busy = true;
-        (if auto { a.settings.areas.for_auto() } else { a.settings.areas }, a.settings.exclude.clone())
+        a.settings.exclude.clone()
     };
     // отклик сразу: кнопки «нажаты» и крутятся; цифры обновит finish_clean
     window::set_busy(true);
@@ -434,7 +460,7 @@ fn start_clean_with(app: &Shared, auto: bool) {
         let r = clean_now(areas, &exclude);
         // быстрая очистка не должна мелькнуть: «Очищаю…» видно хотя бы полсекунды
         if let Some(rest) = Duration::from_millis(500).checked_sub(started.elapsed()) { std::thread::sleep(rest); }
-        let _ = slint::invoke_from_event_loop(move || APP.with(|a| if let Some(app) = a.borrow().as_ref() { finish_clean(app, r) }));
+        let _ = slint::invoke_from_event_loop(move || APP.with(|a| if let Some(app) = a.borrow().as_ref() { finish_clean(app, r, areas, auto) }));
     });
 }
 
@@ -445,24 +471,44 @@ thread_local! {
     static OFFERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn finish_clean(app: &Shared, r: Cleaned) {
+/// Что сказать об очистке, кроме числа: чего не вышло. Пусто — всё получилось.
+fn trouble(r: &Cleaned) -> String {
+    match r.note {
+        Some(n) => n.into(),
+        None if r.failed.is_empty() => String::new(),
+        None => format!("Не очистилось: {}", r.failed.join(", ")),
+    }
+}
+
+fn finish_clean(app: &Shared, r: Cleaned, areas: Areas, auto: bool) {
     let mb = r.freed / MB;
+    let trouble = trouble(&r);
     let notify = {
         let mut a = app.borrow_mut();
         a.busy = false;
-        a.settings.freed_total_mb += mb;
-        a.settings.note_freed(mb);
-        a.last_clean = Some((r.freed, Instant::now()));
-        let _ = a.settings.save();
+        if r.done {
+            a.settings.freed_total_mb += mb;
+            // «~1,8 ГБ» на кнопке учится только на том, что эта кнопка и чистит
+            if areas == a.settings.areas { a.settings.note_freed(mb); }
+            a.last_clean = Some(LastClean { freed: r.freed, was: r.was, whole: trouble.is_empty(), at: Instant::now() });
+            let _ = a.settings.save();
+        }
         a.settings.notify
     };
-    applog::log(&format!("очистка: освобождено {mb} МБ{}", if r.failed.is_empty() { String::new() } else { format!(", не удалось: {}", r.failed.join(", ")) }));
-    let text = format!("Освобождено {}", frame::fmt_size(r.freed));
-    let note = r.note.map(str::to_string).unwrap_or_default();
-    window::cleaned(note);
+    applog::log(&match (r.done, trouble.as_str()) {
+        (true, "") => format!("очистка: освобождено {mb} МБ"),
+        (true, t) => format!("очистка: освобождено {mb} МБ. {t}"),
+        (false, t) => format!("очистка: {t}"),
+    });
     // окно на виду — итог в нём, всплывающее уведомление лишнее
-    if notify && !window::is_visible() {
-        tray::toast(&text, r.note.unwrap_or("Память очищена"));
+    if !window::in_front() {
+        if r.done {
+            if notify { tray::toast(&format!("Освобождено {}", frame::fmt_size(r.freed)), if trouble.is_empty() { "Память очищена" } else { &trouble }); }
+        } else if !auto {
+            // просили почистить, а не вышло: об этом говорим, даже когда уведомления об итогах выключены
+            tray::toast("Память не очищена", &trouble);
+        }
     }
+    window::cleaned(trouble);
     tick(app);
 }
