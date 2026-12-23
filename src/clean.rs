@@ -92,12 +92,12 @@ pub fn system(areas: Areas, exclude: &[String]) -> Report {
     let mut run = |on: bool, name: &'static str, ok: &dyn Fn() -> bool| if on && !ok() { failed.push(name) };
     if areas.own_ws && !areas.all_ws { trim_own(exclude); }
     // одной командой ядра — быстрее, но без исключений; есть белый список — по одному процессу
-    run(areas.all_ws, "Рабочие наборы всех процессов", &|| if exclude.is_empty() { memory_list(2) } else { trim_all_except(exclude) });
-    run(areas.file_cache, "Системный кэш файлов", &|| {
+    run(areas.all_ws, "Все программы", &|| if exclude.is_empty() { memory_list(2) } else { trim_all_except(exclude) });
+    run(areas.file_cache, "Системный файловый кэш", &|| {
         let mut c = FileCacheInfo { min_ws: usize::MAX, max_ws: usize::MAX, ..Default::default() };
         nt_set(SYSTEM_FILE_CACHE_INFORMATION_EX, (&mut c as *mut FileCacheInfo).cast(), size_of::<FileCacheInfo>() as u32)
     });
-    run(areas.standby_low, "Список ожидания (низкий приоритет)", &|| memory_list(5));
+    run(areas.standby_low, "Список ожидания с низким приоритетом", &|| memory_list(5));
     run(areas.registry, "Кэш реестра", &|| nt_set(SYSTEM_REGISTRY_RECONCILIATION_INFORMATION, std::ptr::null_mut(), 0));
     run(areas.combine, "Объединение одинаковых страниц", &|| {
         let mut c = CombineInfo::default();
@@ -233,7 +233,7 @@ mod tests {
     #[ignore]
     fn system_needs_privileges() {
         let r = system(Areas::deep(), &[]);
-        assert!(r.failed.contains(&"Список ожидания (низкий приоритет)"), "{r:?}");
+        assert!(r.failed.contains(&"Список ожидания с низким приоритетом"), "{r:?}");
     }
 
     /// Из админской консоли: `cargo test -- --ignored system_deep_as_admin`

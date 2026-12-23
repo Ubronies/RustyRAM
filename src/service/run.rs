@@ -56,17 +56,11 @@ pub fn run() -> Result<(), String> {
     Ok(())
 }
 
-fn is_server_sku() -> bool {
-    use windows_sys::Win32::UI::Shell::{IsOS, OS_ANYSERVER};
-    // SAFETY: без указателей
-    unsafe { IsOS(OS_ANYSERVER) != 0 }
-}
-
 fn work() {
     // чужая папка настроек = запись SYSTEM по чужим ссылкам; не вышло починить — молча не работаем
     if super::install::secure_data_dir().is_err() { return; }
     let path = ServiceConfig::path();
-    let state = Arc::new(Mutex::new(State::new(ServiceConfig::load_from(&path), path, is_server_sku(), crate::clean::system, log)));
+    let state = Arc::new(Mutex::new(State::new(ServiceConfig::load_from(&path), path, crate::winsys::is_server(), crate::clean::system, log)));
     log(&format!("служба {} запущена", env!("CARGO_PKG_VERSION")));
     let stop = Arc::new(AtomicBool::new(false));
     let listener = { let (s, f) = (state.clone(), stop.clone()); std::thread::spawn(move || listen(s, f)) };

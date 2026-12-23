@@ -5,25 +5,29 @@ import { Theme } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
 import { Cfg, Page } from "state.slint";
 import { Label, Caption, Link, IconButton, Scroll } from "controls.slint";
-import { MainPage, ProgramsPage, SettingsPage, AreasPage, MemoryPage, AboutPage } from "pages.slint";
+import { MainPage, ProgramsPage, SettingsPage, AreasPage, MemoryPage, AboutPage, AutoPage } from "pages.slint";
 
 component TitleBar inherits Rectangle {
     property <bool> home: Cfg.page == Page.main;
+    property <bool> gear-hover;
+    out property <string> name: Cfg.page == Page.programs ? "Ваши программы" : Cfg.page == Page.settings ? "Настройки" : Cfg.page == Page.areas ? "Что чистить"
+        : Cfg.page == Page.memory ? "Память" : Cfg.page == Page.about ? "О программе" : Cfg.page == Page.auto ? "Автоочистка" : "RustyRAM";
     height: 44px;
     // за шапку окно тащит сама Windows
     TouchArea { pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { Cfg.drag(); } } }
     HorizontalLayout {
         padding-left: root.home ? 20px : 10px;
         spacing: root.home ? 10px : 6px;
-        // эмблема щурится, пока идёт очистка
-        if root.home: Image { source: Cfg.busy ? Glyphs.mark-squint : Glyphs.mark; width: 20px; height: 20px; y: (parent.height - self.height) / 2; }
+        // пока идёт очистка, чипы на эмблеме опускаются
+        if root.home: Image { source: Cfg.busy ? Glyphs.mark-20-busy : Glyphs.mark-20; width: 20px; height: 20px; y: (parent.height - self.height) / 2; }
         if !root.home: IconButton { y: 6px; glyph: "\u{E72B}"; glyph-size: 12px; label: "Назад"; clicked => { Cfg.back(); } }
         Label {
             horizontal-stretch: 1;
-            text: Cfg.page == Page.programs ? "Все программы" : Cfg.page == Page.settings ? "Настройки" : Cfg.page == Page.areas ? "Что чистить"
-                : Cfg.page == Page.memory ? "Память" : Cfg.page == Page.about ? "О программе" : "RustyRAM";
+            text: root.name;
         }
-        if root.home: IconButton { y: 6px; glyph: "\u{E713}"; label: "Настройки"; clicked => { Cfg.go(Page.settings); } }
+        if root.home && Cfg.update-ready != "" && !gear-hover: VerticalLayout { alignment: center; Link { text: "Вышла " + Cfg.update-ready; label: "Вышла версия " + Cfg.update-ready; go: true; font-size: Theme.caption; clicked => { Cfg.go(Page.about); } } }
+        if root.home && gear-hover: Caption { text: "Настройки"; vertical-alignment: center; }
+        if root.home: IconButton { y: 6px; glyph: "\u{E713}"; label: "Настройки"; changed hovered => { root.gear-hover = self.hovered; } clicked => { root.gear-hover = false; Cfg.go(Page.settings); } }
         HorizontalLayout {
             IconButton { width: 46px; height: root.height; corner: 0; tab-stop: false; glyph: "\u{E921}"; glyph-size: 10px; label: "Свернуть"; clicked => { Cfg.minimize(); } }
             IconButton {
@@ -42,17 +46,28 @@ component Footer inherits Rectangle {
 }
 
 component MainFooter inherits Footer {
-    HorizontalLayout {
-        spacing: 8px;
-        if Cfg.svc-fix != "" || Cfg.svc == 6: Rectangle { width: 8px; Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.yellow; } }
-        // если служба мешает чистить, кнопка для неё уже стоит на странице
-        if Cfg.svc-fix == "" || Cfg.stuck || Cfg.svc-wait: Caption { text: Cfg.svc-wait ? "Ждём ответа Windows…" : Cfg.svc-text; vertical-alignment: center; wrap: no-wrap; }
-        if Cfg.svc-fix != "" && !Cfg.stuck && !Cfg.svc-wait: VerticalLayout { alignment: center; Link { text: Cfg.svc-fix; label: Cfg.svc-text + ". " + Cfg.svc-fix; font-size: Theme.caption; clicked => { Cfg.fix-service(); } } }
+    // со службой не вышло — на весь подвал: иначе отказ в окне Windows остался бы незамеченным
+    property <bool> failed: Cfg.svc-note != "" && !Cfg.stuck && !Cfg.svc-wait;
+    // если служба мешает чистить, кнопка для неё уже стоит на странице
+    property <bool> link: Cfg.svc-fix != "" && !Cfg.stuck && !Cfg.svc-wait && Cfg.admin-member;
+    if root.failed: Caption {
+        horizontal-stretch: 1; text: Cfg.svc-note; color: Theme.yellow; vertical-alignment: center; wrap: no-wrap; overflow: elide;
+        accessible-role: text; accessible-live-region: AccessibleLiveness.polite;
     }
-    Caption {
+    if root.failed: VerticalLayout { alignment: center; Link { text: "Служба"; go: true; font-size: Theme.caption; clicked => { Cfg.go(Page.auto); } } }
+    if !root.failed: HorizontalLayout {
+        spacing: 8px;
+        // без службы живут и нарочно: точка только у сломанной или устаревшей
+        if Cfg.svc > 2: Rectangle { width: 8px; Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.yellow; } }
+        if !root.link: Caption {
+            text: Cfg.svc-wait && !Cfg.stuck ? "Подтвердите в окне Windows" : Cfg.svc == 1 && Cfg.svc-last != "" ? "Служба чистила " + Cfg.svc-last : Cfg.svc-text;
+            vertical-alignment: center; wrap: no-wrap;
+        }
+        if root.link: VerticalLayout { alignment: center; Link { shield: true; text: Cfg.svc-fix; label: Cfg.svc-text + ". " + Cfg.svc-fix; font-size: Theme.caption; clicked => { Cfg.fix-service(); } } }
+    }
+    if !root.failed: Caption {
         horizontal-stretch: 1; horizontal-alignment: right; vertical-alignment: center; wrap: no-wrap; overflow: elide;
-        text: Cfg.stuck ? "Всего " + Cfg.freed-text : Cfg.last-freed != "" && Cfg.result-kind == 0 ? "Освобождено " + Cfg.last-freed + " " + Cfg.last-ago
-            : "Всего освобождено " + Cfg.freed-text;
+        text: Cfg.last-freed != "" && Cfg.svc-last == "" && Cfg.result-kind == 0 ? Cfg.last-ago + " освобождено " + Cfg.last-freed : "Всего освобождено " + Cfg.freed-text;
     }
 }
 
@@ -60,7 +75,7 @@ component SettingsFooter inherits Footer {
     VerticalLayout { alignment: center; Link { text: "О программе, " + Cfg.version; label: "О программе, версия " + Cfg.version; go: true; font-size: Theme.caption; clicked => { Cfg.go(Page.about); } } }
     Rectangle { horizontal-stretch: 1; }
     VerticalLayout { alignment: center; Link {
-        text: Cfg.update-ready != "" ? "Обновить до " + Cfg.update-ready : "Проверить обновления"; font-size: Theme.caption;
+        text: Cfg.update-ready != "" ? "Вышла " + Cfg.update-ready : "Проверить обновления"; go: Cfg.update-ready != ""; font-size: Theme.caption;
         clicked => { Cfg.go(Page.about); if Cfg.update-ready == "" { Cfg.check-updates(); } }
     } }
 }
@@ -90,7 +105,7 @@ export component MainWindow inherits Window {
     background: transparent;
     default-font-family: Theme.font;
     // размер повторён в src/window.rs (SIZE); на маленьком экране окно ниже, страница прокручивается
-    in property <length> fit-height: 732px;
+    in property <length> fit-height: 760px;
     width: 400px;
     height: fit-height;
     forward-focus: keys;
@@ -99,16 +114,19 @@ export component MainWindow inherits Window {
     changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
     init => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
 
-    // насколько страница открыта, 0..1; «Настройки» остаются под «Что чистить» и «О программе», если открыли оттуда
+    // насколько страница открыта, 0..1; та, с которой ушли глубже, остаётся под новой
     property <Page> page: Cfg.page;
     property <float> programs: page == Page.programs ? 1 : 0;
-    property <float> settings: page == Page.settings || ((page == Page.areas || page == Page.about) && Cfg.from == Page.settings) ? 1 : 0;
+    property <bool> auto-below: page == Page.areas && Cfg.areas-from == Page.auto;
+    property <float> auto: page == Page.auto || auto-below ? 1 : 0;
+    property <float> settings: page == Page.settings || (page == Page.areas && Cfg.areas-from == Page.settings) || (page == Page.about && Cfg.about-from == Page.settings)
+        || ((page == Page.auto || auto-below) && Cfg.auto-from == Page.settings) ? 1 : 0;
     property <float> memory: page == Page.memory ? 1 : 0;
     property <float> areas: page == Page.areas ? 1 : 0;
     property <float> about: page == Page.about ? 1 : 0;
-    animate programs, settings, memory, areas, about { duration: Theme.normal; easing: ease-out; }
+    animate programs, settings, memory, areas, about, auto { duration: Theme.normal; easing: ease-out; }
     // клавиатура не остаётся на кнопке, которой уже не видно
-    changed page => { keys.focus(); }
+    changed page => { keys.focus(); if root.page == Page.programs { Cfg.find += 1; } }
 
     Rectangle {
         background: Theme.backdrop;
@@ -117,24 +135,28 @@ export component MainWindow inherits Window {
         border-color: Theme.edge;
         keys := FocusScope {
             focus-on-click: false;
+            // открылась страница — экранный диктор называет её
+            accessible-role: groupbox; accessible-label: bar.name;
             key-pressed(e) => {
+                if Cfg.page == Page.programs && e.modifiers.control && (e.text == "f" || e.text == "а") { Cfg.find += 1; return accept; }
                 if e.text != Key.Escape { return reject; }
                 if Cfg.page == Page.main { Cfg.close(); } else { Cfg.back(); }
                 accept
             }
             VerticalLayout {
                 padding: 1px;
-                TitleBar { }
+                bar := TitleBar { }
                 Rectangle {
                     vertical-stretch: 1;
                     // главная лежит под всеми; закрытая целиком страница не рисуется и не ловит Tab
                     Sheet {
-                        visible: max(root.programs, root.settings, root.memory, root.areas, root.about) < 1;
+                        visible: max(root.programs, root.settings, root.memory, root.areas, root.about, root.auto) < 1;
                         Scroll { MainPage { } }
                         MainFooter { }
                     }
                     if root.programs > 0: Sheet { t: root.programs; Scroll { ProgramsPage { } } Footer { Caption { text: Cfg.proc-footer; vertical-alignment: center; wrap: no-wrap; overflow: elide; } } }
-                    if root.settings > 0: Sheet { t: root.settings; visible: max(root.areas, root.about) < 1; Scroll { SettingsPage { } } SettingsFooter { } }
+                    if root.settings > 0: Sheet { t: root.settings; visible: max(root.areas, root.about, root.auto) < 1; Scroll { SettingsPage { } } SettingsFooter { } }
+                    if root.auto > 0: Sheet { t: root.auto; visible: root.areas < 1; Scroll { AutoPage { } } }
                     if root.memory > 0: Sheet { t: root.memory; Scroll { MemoryPage { } } }
                     if root.areas > 0: Sheet { t: root.areas; Scroll { AreasPage { } } }
                     if root.about > 0: Sheet { t: root.about; Scroll { AboutPage { } } }

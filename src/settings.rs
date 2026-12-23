@@ -130,6 +130,12 @@ pub struct Settings {
     pub exclude: Vec<String>,
     /// сколько обычно освобождает каждый режим (безопасная, глубокая, своя), МБ — для «Очистить (~1,8 ГБ)»
     pub est_mb: [u64; 3],
+    /// последний набор «Своя»: щелчок по «Безопасной» или «Глубокой» его не стирает
+    pub own_set: Option<Areas>,
+    /// при первом закрытии окна уже сказали, что программа осталась в трее
+    pub tray_told: bool,
+    /// от установки этой версии в Program Files отказались (UAC «Нет») — сами больше не просим
+    pub install_declined: String,
 }
 
 impl Default for Settings {
@@ -138,7 +144,7 @@ impl Default for Settings {
             appearance: Appearance::default(),
             areas: Areas::quick(), auto: Auto::default(), warn_pct: 80, danger_pct: 90, hotkey: "Ctrl+F1".into(),
             notify: true, autostart: true, pause_in_fullscreen: true, freed_total_mb: 0, svc_update_declined: String::new(), admin_start: false,
-            areas_ver: AREAS_VER, exclude: vec![], est_mb: [0; 3],
+            areas_ver: AREAS_VER, exclude: vec![], est_mb: [0; 3], own_set: None, tray_told: false, install_declined: String::new(),
         }
     }
 }

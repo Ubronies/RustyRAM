@@ -13,7 +13,7 @@ use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum TrayCmd { /** левый щелчок по значку */ Toggle, /** правый */ Menu, Clean, Settings, CheckUpdates, Install, Quit, Hotkey, /** порог автоочистки из меню; 0 — выкл */ Threshold(u32) }
+pub enum TrayCmd { /** левый щелчок по значку */ Toggle, /** правый */ Menu, Clean, Settings, CheckUpdates, Install, Quit, Hotkey, /** порог автоочистки из меню; 0 — выкл */ Threshold(u32), /** щелчок по уведомлению */ Toast }
 
 const CLASS: &str = "RustyRAM.tray";
 const WM_TRAY: u32 = WM_APP + 1;
@@ -32,6 +32,13 @@ thread_local! {
     static CAN_INSTALL: Cell<bool> = const { Cell::new(false) };
     /// порог автоочистки для подменю (0 — выкл)
     static THRESHOLD: Cell<u32> = const { Cell::new(0) };
+    /// работающая горячая клавиша и найденная новая версия — для меню
+    static HOTKEY_NAME: RefCell<String> = const { RefCell::new(String::new()) };
+    static NEW_VERSION: RefCell<String> = const { RefCell::new(String::new()) };
+    /// автоочистка словами («при 90 %», «каждые 30 мин», «выкл») — справа в меню
+    static AUTO: RefCell<String> = const { RefCell::new(String::new()) };
+    /// какую страницу откроет щелчок по последнему уведомлению
+    static TOAST_PAGE: Cell<crate::Page> = const { Cell::new(crate::Page::Main) };
     static ICON: Cell<HICON> = const { Cell::new(null_mut()) };
     static TIP: RefCell<String> = const { RefCell::new(String::new()) };
     static MUTEX: Cell<windows_sys::Win32::Foundation::HANDLE> = const { Cell::new(null_mut()) };
@@ -114,7 +121,11 @@ pub fn ask_running_to_quit() {
 
 /// Показывать ли в меню «Установить в «Пуск»».
 pub fn set_can_install(on: bool) { CAN_INSTALL.with(|c| c.set(on)); }
-pub fn set_threshold(v: u32) { THRESHOLD.with(|c| c.set(v)); }
+/// `text` — автоочистка словами: порог может быть выключен, а таймер работать.
+pub fn set_auto(threshold: u32, text: String) { THRESHOLD.with(|c| c.set(threshold)); AUTO.with(|c| *c.borrow_mut() = text); }
+pub fn set_hotkey_name(s: String) { HOTKEY_NAME.with(|c| *c.borrow_mut() = s); }
+pub fn set_new_version(v: String) { NEW_VERSION.with(|c| *c.borrow_mut() = v); }
+pub fn toast_page() -> crate::Page { TOAST_PAGE.with(Cell::get) }
 
 /// Пункты списка порогов: id = 100 + значение (0 — выкл).
 const THRESHOLD_ID: usize = 100;
@@ -196,8 +207,12 @@ pub fn icon_rect() -> Option<RECT> {
     }
 }
 
-/// Уведомление у значка; без значка — молча ничего.
-pub fn toast(title: &str, text: &str) {
+/// Уведомление у значка; без значка — молча ничего. Щелчок по нему открывает главную.
+pub fn toast(title: &str, text: &str) { toast_to(title, text, crate::Page::Main) }
+
+/// То же, но щелчок открывает `page`.
+pub fn toast_to(title: &str, text: &str, page: crate::Page) {
+    TOAST_PAGE.with(|c| c.set(page));
     let h = WND.with(Cell::get);
     if h.is_null() { return; }
     let mut d = data(h);
@@ -237,24 +252,29 @@ const MENU: &[(usize, &str, Option<TrayCmd>)] = &[
     (2, "Открыть RustyRAM", Some(TrayCmd::Settings)),
     (0, "", None),
     (3, "Проверить обновления", Some(TrayCmd::CheckUpdates)),
-    (4, "Установить в «Пуск»", Some(TrayCmd::Install)),
+    (4, "Установить RustyRAM", Some(TrayCmd::Install)),
     (5, "Выход", Some(TrayCmd::Quit)),
 ];
 
 /// Пункты меню; `limits` — список порогов автоочистки (как у Mem Reduct: прямо из трея).
 pub fn rows(limits: bool) -> Vec<MenuRow> {
-    let cur = THRESHOLD.with(Cell::get);
     let value = |v: u32| crate::window::label(v, "%");
+    let cur = THRESHOLD.with(Cell::get);
+    let auto = AUTO.with(|c| c.borrow().clone());
+    let off = auto == value(0);
     if limits {
         let back = MenuRow { id: BACK_ID as i32, title: "Автоочистка при".into(), back: true, ..Default::default() };
         return std::iter::once(back).chain(crate::window::choices(crate::window::THRESHOLDS, cur).into_iter()
-            .map(|v| MenuRow { id: (THRESHOLD_ID + v as usize) as i32, title: value(v).into(), on: v == cur, ..Default::default() })).collect();
+            .map(|v| MenuRow { id: (THRESHOLD_ID + v as usize) as i32, title: value(v).into(), on: v == cur && (v > 0 || off), ..Default::default() })).collect();
     }
     let mut out = vec![];
     for &(id, title, cmd) in MENU {
         if cmd == Some(TrayCmd::Install) && !CAN_INSTALL.with(Cell::get) { continue; }
-        out.push(MenuRow { id: id as i32, title: title.into(), ..Default::default() });
-        if id == 2 { out.push(MenuRow { id: LIMITS_ID as i32, title: "Автоочистка".into(), value: if cur == 0 { value(0) } else { format!("при {}", value(cur)) }.into(), more: true, ..Default::default() }); }
+        let new = NEW_VERSION.with(|c| c.borrow().clone());
+        let title = if cmd == Some(TrayCmd::CheckUpdates) && !new.is_empty() { format!("Вышла версия {new}") } else { title.into() };
+        let value = if cmd == Some(TrayCmd::Clean) { HOTKEY_NAME.with(|c| c.borrow().clone()) } else { String::new() };
+        out.push(MenuRow { id: id as i32, title: title.into(), value: value.into(), ..Default::default() });
+        if id == 2 { out.push(MenuRow { id: LIMITS_ID as i32, title: "Автоочистка".into(), value: auto.as_str().into(), more: true, ..Default::default() }); }
     }
     out
 }
@@ -274,6 +294,8 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
             // NIN_SELECT (WM_USER) и NIN_KEYSELECT (WM_USER + 1)
             0x400 | 0x401 => send(TrayCmd::Toggle),
             WM_CONTEXTMENU => send(TrayCmd::Menu),
+            // NIN_BALLOONUSERCLICK
+            0x405 => send(TrayCmd::Toast),
             _ => {}
         },
         // Проводник перезапустился — значок пропал, ставим заново

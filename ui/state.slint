@@ -13,22 +13,26 @@ export struct Pick { options: [string], index: int }
 // занято: «10,5 из 15,3 ГБ», свободно: «4,8 ГБ», доля 0..1 и она же в процентах
 export struct Usage { text: string, free: string, share: float, pct: int }
 
-export enum Page { main, programs, settings, areas, memory, about }
+export enum Page { main, programs, settings, areas, memory, about, auto }
 
 export global Cfg {
     in property <string> version;
 
-    // Страницы. «Что чистить» открывают и с главной, и из настроек — «Назад» вернёт откуда пришли.
+    // Страницы. Одну и ту же открывают из разных мест — «Назад» вернёт откуда пришли.
     in-out property <Page> page: Page.main;
-    out property <Page> from: Page.main;
+    out property <Page> areas-from: Page.main;
+    out property <Page> auto-from: Page.main;
+    out property <Page> about-from: Page.main;
     callback page-changed();
     public function go(p: Page) {
-        if p == Page.areas || p == Page.about { self.from = self.page == Page.settings ? Page.settings : Page.main; }
-        self.page = p;
-        self.page-changed();
+        if p == Page.areas { self.areas-from = self.page == Page.settings || self.page == Page.auto ? self.page : Page.main; }
+        if p == Page.auto { self.auto-from = self.page == Page.settings ? Page.settings : Page.main; }
+        if p == Page.about { self.about-from = self.page == Page.settings ? Page.settings : Page.main; }
+        self.show(p);
     }
+    function show(p: Page) { self.page = p; self.page-changed(); }
     public function back() {
-        self.go(self.page == Page.about || self.page == Page.areas ? self.from : Page.main);
+        self.show(self.page == Page.areas ? self.areas-from : self.page == Page.auto ? self.auto-from : self.page == Page.about ? self.about-from : Page.main);
     }
 
     // Окно
@@ -78,6 +82,10 @@ export global Cfg {
     in property <int> proc-sort: 2;
     in property <bool> proc-asc;
     in property <string> proc-footer;
+    in property <string> proc-rest; // сколько занято не вашими программами
+    // просьба поставить курсор в поиск (Ctrl+F, открылась страница)
+    in-out property <int> find;
+    in property <bool> hist-short; // график ещё не набрал час
     in-out property <string> search;
     callback sort-procs(int);
     callback filter-procs();
@@ -87,6 +95,9 @@ export global Cfg {
     in property <string> estimate;
     in property <float> est-share; // то же долей всей памяти — хвост полосы
     in property <[AreaRow]> areas;
+    in property <bool> has-own; // есть сохранённый набор «Своя»
+    in property <bool> own-on; // отмечены «Ваши программы»
+    in property <bool> any-area: true; // отмечено хоть что-то
     in property <bool> busy;
     in property <string> clean-note;
     in property <bool> note-bad; // замечание об ошибке, а не подсказка
@@ -105,6 +116,9 @@ export global Cfg {
     in property <[Pick]> picks;
     callback pick(int, int);
     in property <int> threshold;
+    in property <bool> auto-on: true;
+    in property <string> auto-text; // «при 90 % и каждые 30 мин»
+    in property <bool> has-battery: true;
     in property <int> last-threshold: 90;
     callback set-threshold(int);
     in property <bool> timer;
@@ -116,6 +130,7 @@ export global Cfg {
     // нажатое в поле горячей клавиши: текст клавиши и Ctrl, Alt, Shift, Win
     callback hotkey-key(string, bool, bool, bool, bool);
     callback hotkey-clear();
+    callback hotkey-cancel();
     in-out property <bool> notify;
     in-out property <bool> autostart;
     callback changed();
@@ -124,12 +139,24 @@ export global Cfg {
     // 6 — новее программы, 7 — остановлена; svc-wait — ждём окно UAC, состояние пока прежнее
     in property <int> svc;
     in property <bool> svc-wait;
+    in property <int> svc-act; // какая кнопка ждёт: 1 — починить, 2 — передать правила, 3 — удалить
     out property <bool> has-service: svc == 1 || svc == 3 || svc == 4 || svc == 6 || svc == 7;
     in property <bool> admin;
     // программа запущена с правами администратора; пользователь — администратор; «без UAC» включено
     in property <bool> elevated;
     in property <bool> admin-member;
+    // служба есть, но правила ей задаёт администратор, а это не мы: только показываем
+    out property <bool> viewer: svc == 1 && !admin-member && !elevated;
+    in property <string> svc-rules; // по каким правилам служба чистит сейчас
+    in property <string> svc-last; // когда чистила: «12 мин назад»
+    // чистит сама и памяти хватает: торопить некуда
+    out property <bool> calm: svc == 1 && (auto-on || viewer) && level == 0 && !stuck;
     in property <bool> admin-start;
+    // то же для программы: 1 — перезапуск с правами, 2 — запуск без вопросов, 3 — установка; app-note — чем кончилось
+    in property <bool> app-wait;
+    in property <int> app-act;
+    in property <string> app-note;
+    in property <bool> server; // Windows Server
     callback restart-admin();
     callback set-admin-start(bool);
     // служба чистит по другим правилам — кнопка «Передать»

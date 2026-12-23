@@ -10,10 +10,9 @@ pub fn level(pct: u8, warn: u8, danger: u8) -> Level {
     if pct >= danger { Level::Danger } else if pct >= warn { Level::Warn } else { Level::Normal }
 }
 
-/// «Память: 63 % (10,1 из 16 ГБ)»
+/// «RustyRAM: занято 63 %, 10,1 из 15,3 ГБ» — теми же числами, что в окне.
 pub fn tip(st: &Status) -> String {
-    let total = (st.total as f64 / GIB).round() as u64;
-    format!("Память: {} % ({} из {total} ГБ)", st.load_pct, gb(st.used()))
+    format!("RustyRAM: занято {} %, {} из {} ГБ", st.load_pct, gb(st.used()), gb(st.total))
 }
 
 const GIB: f64 = (1u64 << 30) as f64;
@@ -38,24 +37,61 @@ pub fn place(icon: RECT, work: RECT, size: (i32, i32)) -> (i32, i32) {
     (x.min(work.right - w - GAP).max(work.left + GAP), y.min(work.bottom - h - GAP).max(work.top + GAP))
 }
 
-/// Часть эмблемы в сетке 16 × 16: x, y, ширина, высота, радиус угла, цвет.
+/// Часть эмблемы: x, y, ширина, высота, радиус угла, цвет. Сетка — сторона плашки (первая часть).
 type Part = (f32, f32, f32, f32, f32, u32);
 
-/// Эмблема — белая планка памяти с глазами на синей плашке; размеры целые, чтобы в трее (16 px) не размывалась.
-/// Этот же рисунок читает scripts/make_ico.py для окна и значка программы.
-pub const MARK: [Part; 6] = [
-    (0.0, 0.0, 16.0, 16.0, 3.4, 0x0078d7), // плашка
-    (2.0, 4.0, 12.0, 6.0, 1.1, 0xf3f3f3), // планка
-    (4.0, 6.0, 2.0, 2.0, 0.4, 0x005a9e), // глаза
-    (10.0, 6.0, 2.0, 2.0, 0.4, 0x005a9e),
-    (3.0, 11.0, 4.0, 1.0, 0.3, 0xb3d7f3), // контакты
-    (9.0, 11.0, 4.0, 1.0, 0.3, 0xb3d7f3),
+/// Вместо цвета — голубой переход плашки, тот же, что у значка RustyRDP: из левого верхнего угла в правый нижний.
+const GRAD: u32 = 0xff00_0000;
+const GRAD_ENDS: (u32, u32) = (0x7cc7ff, 0x2f6fd6);
+
+/// Эмблема — белая плата памяти на голубой плашке: вырезы по бокам, три чипа, золотые контакты. Размеры целые, чтобы
+/// в трее (16 px) не размывалась. Этот же рисунок читает scripts/make_ico.py для окна и значка программы.
+pub const MARK: [Part; 9] = [
+    (0.0, 0.0, 16.0, 16.0, 3.5, GRAD), // плашка
+    (1.0, 4.0, 14.0, 7.0, 0.0, 0xffffff), // плата
+    (1.0, 7.0, 1.0, 1.0, 0.0, GRAD), // вырезы
+    (14.0, 7.0, 1.0, 1.0, 0.0, GRAD),
+    (3.0, 6.0, 2.0, 3.0, 0.0, GRAD), // чипы
+    (7.0, 6.0, 2.0, 3.0, 0.0, GRAD),
+    (11.0, 6.0, 2.0, 3.0, 0.0, GRAD),
+    (3.0, 11.0, 4.0, 1.0, 0.0, 0xffc83d), // контакты
+    (9.0, 11.0, 4.0, 1.0, 0.0, 0xffc83d),
 ];
-/// Искорка над планкой — эмблема сразу после очистки; планка при этом на клетку ниже.
+/// То же для 20 и 24 px (масштаб 125 и 150 %, шапка окна): растянутая сетка 16 × 16 там размывается.
+pub const MARK20: [Part; 9] = [
+    (0.0, 0.0, 20.0, 20.0, 4.4, GRAD),
+    (2.0, 5.0, 16.0, 8.0, 0.6, 0xffffff),
+    (2.0, 8.0, 1.0, 2.0, 0.0, GRAD),
+    (17.0, 8.0, 1.0, 2.0, 0.0, GRAD),
+    (5.0, 7.0, 2.0, 4.0, 0.0, GRAD),
+    (9.0, 7.0, 2.0, 4.0, 0.0, GRAD),
+    (13.0, 7.0, 2.0, 4.0, 0.0, GRAD),
+    (4.0, 13.0, 5.0, 2.0, 0.0, 0xffc83d),
+    (11.0, 13.0, 5.0, 2.0, 0.0, 0xffc83d),
+];
+pub const MARK24: [Part; 9] = [
+    (0.0, 0.0, 24.0, 24.0, 5.2, GRAD),
+    (2.0, 6.0, 20.0, 10.0, 1.0, 0xffffff),
+    (2.0, 10.0, 1.0, 2.0, 0.0, GRAD),
+    (21.0, 10.0, 1.0, 2.0, 0.0, GRAD),
+    (5.0, 8.0, 4.0, 6.0, 0.3, GRAD),
+    (10.0, 8.0, 4.0, 6.0, 0.3, GRAD),
+    (15.0, 8.0, 4.0, 6.0, 0.3, GRAD),
+    (4.0, 16.0, 7.0, 2.0, 0.0, 0xffc83d),
+    (13.0, 16.0, 7.0, 2.0, 0.0, 0xffc83d),
+];
+/// Искорка над платой — эмблема сразу после очистки; плата при этом на клетку ниже.
 pub const SPARK: [Part; 2] = [
-    (12.0, 1.0, 1.0, 3.0, 0.3, 0xf3f3f3),
-    (11.0, 2.0, 3.0, 1.0, 0.3, 0xf3f3f3),
+    (12.0, 1.0, 1.0, 3.0, 0.3, 0xffffff),
+    (11.0, 2.0, 3.0, 1.0, 0.3, 0xffffff),
 ];
+
+/// Цвет перехода в точке плашки со стороной `grid`.
+fn grad(fx: f32, fy: f32, grid: f32) -> u32 {
+    let t = (fx + fy) / (2.0 * grid);
+    let ch = |k: u32| { let v = |c: u32| ((c >> k) & 0xff) as f32; ((v(GRAD_ENDS.0) + (v(GRAD_ENDS.1) - v(GRAD_ENDS.0)) * t).round() as u32) << k };
+    ch(16) | ch(8) | ch(0)
+}
 
 /// Части эмблемы снизу вверх: плашка первой.
 fn mark_parts(spark: bool) -> Vec<Part> {
@@ -88,25 +124,31 @@ pub fn render(pct: u8, level: Level, size_px: i32, light_taskbar: bool, look: Lo
     make_icon(&pixels(pct, level, s, light_taskbar, look), s)
 }
 
-/// ARGB-пиксели значка (строки сверху вниз).
+/// ARGB-пиксели значка (строки сверху вниз). Памяти мало — цифры на плашке и вместо эмблемы: иначе этого не видно.
 pub fn pixels(pct: u8, level: Level, size_px: i32, light_taskbar: bool, look: Look) -> Vec<u32> {
-    if look.logo { mark_pixels(size_px, look.spark) } else { digit_pixels(pct, level, size_px, light_taskbar, look.frame) }
+    if look.logo && level == Level::Normal { mark_pixels(size_px, look.spark) } else { digit_pixels(pct, level, size_px, light_taskbar, look.frame) }
 }
 
 /// Эмблема в `s` пикселей: каждый — среднее по 4 × 4 подвыборкам.
 pub fn mark_pixels(size_px: i32, spark: bool) -> Vec<u32> {
     let s = size_px.max(8) as usize;
-    let parts = mark_parts(spark);
-    let at = |n: usize, i: usize| (n as f32 + (i as f32 + 0.5) / 4.0) * 16.0 / s as f32;
+    let (grid, parts) = match (s, spark) {
+        (20 | 40, false) => (20.0, MARK20.to_vec()),
+        (24 | 48, false) => (24.0, MARK24.to_vec()),
+        _ => (16.0, mark_parts(spark)),
+    };
+    let at = |n: usize, i: usize| (n as f32 + (i as f32 + 0.5) / 4.0) * grid / s as f32;
     let mut px = vec![0u32; s * s];
     for y in 0..s {
         for x in 0..s {
             let (mut a, mut rgb) = (0.0f32, [0.0f32; 3]);
             for j in 0..4 {
                 for i in 0..4 {
-                    let Some(p) = parts.iter().rev().find(|p| inside(**p, at(x, i), at(y, j))) else { continue };
+                    let (fx, fy) = (at(x, i), at(y, j));
+                    let Some(p) = parts.iter().rev().find(|p| inside(**p, fx, fy)) else { continue };
+                    let c = if p.5 == GRAD { grad(fx, fy, grid) } else { p.5 };
                     a += 1.0;
-                    for (k, v) in rgb.iter_mut().enumerate() { *v += ((p.5 >> (16 - 8 * k)) & 0xff) as f32; }
+                    for (k, v) in rgb.iter_mut().enumerate() { *v += ((c >> (16 - 8 * k)) & 0xff) as f32; }
                 }
             }
             if a > 0.0 {
@@ -127,7 +169,7 @@ fn digit_pixels(pct: u8, level: Level, size_px: i32, light_taskbar: bool, frame:
     let (plate, ink, ring) = match level {
         Level::Warn => (Some(0xfce100), NAVY, false),
         Level::Danger => (Some(0xc42b1c), 0xffffff, false),
-        Level::Normal if frame == 2 => (Some(MARK[0].5), 0xffffff, false),
+        Level::Normal if frame == 2 => (Some(0x2a73c8), 0xffffff, false), // синий программы, как в ui/theme.slint
         Level::Normal => (None, if light_taskbar { NAVY } else { 0xffffff }, frame == 1),
     };
     let room = if plate.is_some() || ring { s as i32 - 2 * t as i32 - 1 } else { s as i32 + 1 };
@@ -252,7 +294,7 @@ mod tests {
     #[test]
     fn tip_format() {
         let st = Status { total: 16 * GIB, avail: 59 * GIB / 10, load_pct: 63, ..Default::default() };
-        assert_eq!(tip(&st), "Память: 63 % (10,1 из 16 ГБ)");
+        assert_eq!(tip(&st), "RustyRAM: занято 63 %, 10,1 из 16 ГБ");
         assert_eq!(gb(8 * GIB), "8");
         assert_eq!(gb(GIB / 2), "0,5");
     }
@@ -313,12 +355,20 @@ mod tests {
         let px = mark_pixels(16, false);
         let at = |x: usize, y: usize| px[y * 16 + x];
         assert_eq!(at(0, 0) >> 24, 0, "угол прозрачный");
-        assert_eq!(at(8, 1), 0xff0078d7, "плашка");
-        assert_eq!(at(8, 4), 0xfff3f3f3, "край планки без размытия");
-        assert_eq!((at(4, 6), at(11, 7)), (0xff005a9e, 0xff005a9e), "глаза без размытия");
-        assert_eq!((at(3, 11), at(12, 11), at(7, 11)), (0xffb3d7f3, 0xffb3d7f3, 0xff0078d7), "контакты с зазором");
+        const WHITE: u32 = 0xffffffff;
+        const GOLD: u32 = 0xffffc83d;
+        let blue = |c: u32| c >> 24 == 255 && (c >> 16) & 0xff < 0x80 && c & 0xff > 0xd0;
+        assert!(blue(at(8, 1)) && blue(at(8, 14)), "плашка");
+        assert_eq!((at(2, 4), at(8, 10), at(5, 7)), (WHITE, WHITE, WHITE), "плата без размытия");
+        assert!([(1, 7), (14, 7), (3, 6), (8, 8), (12, 8)].iter().all(|&(x, y)| blue(at(x, y))), "вырезы и чипы");
+        assert_eq!((at(3, 11), at(12, 11)), (GOLD, GOLD), "контакты");
+        assert!(blue(at(8, 11)), "между контактами зазор");
+        for n in [20, 24] {
+            let blurred = mark_pixels(n, false).iter().filter(|p| ![WHITE, GOLD].contains(*p) && !blue(**p) && **p >> 24 == 255).count();
+            assert!(blurred <= 16, "{n} px: размыты только углы, а не {blurred} точек");
+        }
         let px = mark_pixels(32, true);
-        assert_eq!((px[3 * 32 + 25], px[8 * 32 + 25]), (0xfff3f3f3, 0xff0078d7), "искорка отдельно от планки");
+        assert!(px[3 * 32 + 25] == WHITE && blue(px[8 * 32 + 25]), "искорка отдельно от платы");
     }
 
     #[test]

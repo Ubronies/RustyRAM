@@ -54,6 +54,20 @@ pub fn set_autostart(on: bool) -> io::Result<()> {
     }
 }
 
+/// Автозапуск в реестре на самом деле есть (у неустановленной копии настройка включена, а записи может не быть).
+pub fn autostart_on() -> bool {
+    let (key, name) = (wide(RUN), wide("RustyRAM"));
+    // SAFETY: строки с NUL; спрашиваем только, есть ли значение
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, null_mut(), null_mut(), null_mut()) == 0 }
+}
+
+/// Windows Server: там служба не ставит очистку на паузу из-за игры в чьём-то одном сеансе.
+pub fn is_server() -> bool {
+    use windows_sys::Win32::UI::Shell::{IsOS, OS_ANYSERVER};
+    // SAFETY: без указателей
+    unsafe { IsOS(OS_ANYSERVER) != 0 }
+}
+
 /// Windows 10: сборка ниже 22000 (11-я так и осталась «10.0» в номере версии).
 pub fn is_win10() -> bool {
     let (key, val) = (wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"), wide("CurrentBuildNumber"));
@@ -244,6 +258,17 @@ pub fn on_battery() -> bool {
     unsafe {
         let mut st: SYSTEM_POWER_STATUS = std::mem::zeroed();
         GetSystemPowerStatus(&mut st) != 0 && st.ACLineStatus == 0
+    }
+}
+
+/// Батарея есть вообще (у настольного — нет). Неизвестно — считаем, что есть.
+pub fn has_battery() -> bool {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    // SAFETY: структура на стеке
+    unsafe {
+        let mut st: SYSTEM_POWER_STATUS = std::mem::zeroed();
+        // 128 — «системной батареи нет»
+        GetSystemPowerStatus(&mut st) == 0 || st.BatteryFlag == 255 || st.BatteryFlag & 128 == 0
     }
 }
 

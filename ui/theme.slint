@@ -1,7 +1,14 @@
-// Тема: чёрное или белое и синий Windows. Компоненты берут цвета только отсюда.
+// Тема «Диспетчер»: графит и спокойный синий для действий и памяти, сиреневый для подкачки, бирюзовый для кэша, зелёный для освобождённого. Компоненты берут цвета только отсюда.
 
 export global Theme {
     in-out property <bool> dark: true;
+    // контрастная тема Windows: цвета берём у неё (ставит Rust)
+    in property <bool> contrast;
+    in property <color> hc-back;
+    in property <color> hc-text;
+    in property <color> hc-fill;
+    in property <color> hc-on;
+    in property <color> hc-link;
     in-out property <int> brightness: 0; // 0 — как в Windows, 1 — тёмная, 2 — светлая
     in-out property <bool> motion: true;
     in-out property <int> tray-mode: 1; // значок в трее: 0 — эмблема, 1 — цифры
@@ -14,39 +21,43 @@ export global Theme {
     callback appearance-changed();
 
     // поверхности
-    out property <color> backdrop: dark ? #121212 : #fbfbfb;
-    out property <color> edge: dark ? #333333 : #c9c9c9; // край окна: тени у окна без рамки нет
-    out property <color> solid: dark ? #1f1f1f : #ffffff; // выпадающие списки
-    out property <color> control: dark ? #1f1f1f : #ffffff; // кнопки, поля
-    out property <color> control-stroke: dark ? #3a3a3a : #cfcfcf;
-    out property <color> field-stroke: dark ? #5a5a5a : #a8a8a8; // поля и списки: видно, что сюда можно нажать
-    out property <color> subtle: dark ? #1f1f1f : #eeeeee; // наведение
-    out property <color> subtle-pressed: dark ? #2a2a2a : #e2e2e2;
-    out property <color> chosen: dark ? #383838 : #e2e2e2; // выбранное в переключателе вариантов
-    out property <color> track: dark ? #2e2e2e : #dedede;
-    out property <color> strong-stroke: dark ? #9a9a9a : #767676; // ободки переключателей
-    out property <color> separator: dark ? #242424 : #e6e6e6;
+    out property <color> backdrop: contrast ? hc-back : dark ? #16181d : #f6f7f9;
+    out property <color> edge: contrast ? hc-text : dark ? #353943 : #c3c8d1; // край окна: тени у окна без рамки нет
+    out property <color> solid: contrast ? hc-back : dark ? #22252c : #ffffff; // выпадающие списки
+    out property <color> control: contrast ? hc-back : dark ? #22252c : #ffffff; // кнопки, поля
+    out property <color> control-stroke: contrast ? hc-text : dark ? #3b404b : #ccd1da;
+    out property <color> field-stroke: contrast ? hc-text : dark ? #6b7280 : #878e9b; // поля и списки: видно, что сюда можно нажать
+    out property <color> subtle: contrast ? hc-text.with-alpha(0.12) : dark ? #21242b : #e9ecf1; // наведение
+    out property <color> subtle-pressed: contrast ? hc-text.with-alpha(0.24) : dark ? #2c3039 : #dde1e8;
+    out property <color> chosen: contrast ? hc-text.with-alpha(0.3) : dark ? #363c49 : #dce3ef; // выбранное в переключателе вариантов
+    out property <color> track: contrast ? hc-text.with-alpha(0.3) : dark ? #2b2f38 : #d9dde5;
+    out property <color> strong-stroke: contrast ? hc-text : dark ? #9aa1ae : #717885; // ободки переключателей
+    out property <color> separator: contrast ? hc-text : dark ? #262a32 : #e2e5eb;
 
     // текст; tertiary — не ниже 4,5:1 на фоне
-    out property <color> text: dark ? #f3f3f3 : #1a1a1a;
-    out property <color> secondary: dark ? #a6a6a6 : #5c5c5c;
-    out property <color> tertiary: dark ? #8a8a8a : #6e6e6e;
+    out property <color> text: contrast ? hc-text : dark ? #f2f4f7 : #191c21;
+    out property <color> secondary: contrast ? hc-text : dark ? #aab0bc : #555c69;
+    out property <color> tertiary: contrast ? hc-text : dark ? #8d94a1 : #606774;
 
-    // синий Windows 10 и его родные оттенки: заливка (кнопка, полосы, переключатели) и текст (ссылки, выбранные значения)
-    out property <color> fill: #0078d7;
-    out property <color> fill-hover: #006abf;
-    out property <color> fill-pressed: #005a9e;
-    out property <color> on-fill: #ffffff;
-    out property <color> accent: dark ? #76b9ed : #005a9e;
-    out property <color> accent-hover: dark ? #a6d8ff : #004275;
-    out property <color> accent-pressed: dark ? #4f9bd6 : #0078d7;
+    // синий: заливка (кнопка, полосы, переключатели) и текст (ссылки, выбранные значения)
+    out property <color> fill: contrast ? hc-fill : dark ? #2a73c8 : #2a73c8;
+    out property <color> fill-hover: contrast ? hc-fill : dark ? #2466b3 : #2466b3;
+    out property <color> fill-pressed: contrast ? hc-fill : dark ? #1d5596 : #1d5596;
+    out property <color> on-fill: contrast ? hc-on : #ffffff;
+    out property <color> accent: contrast ? hc-link : dark ? #86bbf3 : #1f5da6;
+    out property <color> accent-hover: contrast ? hc-link : dark ? #b0d5fb : #143f73;
+    out property <color> accent-pressed: contrast ? hc-link : dark ? #5f9fe0 : #2a73c8;
 
     // состояния
-    out property <color> green: dark ? #7fbf95 : #2f7048;
-    out property <color> yellow: dark ? #d8c98c : #6b5a10;
-    out property <color> red: dark ? #e79a9a : #b3333f;
-    out property <color> bar-red: dark ? #c06060 : #b3333f;
-    out property <color> bar-yellow: dark ? #b39b3c : #8a7414;
+    out property <color> green: contrast ? hc-text : dark ? #7fcb95 : #2a6e42;
+    out property <color> yellow: contrast ? hc-text : dark ? #e2ca6b : #6c5708;
+    out property <color> red: contrast ? hc-text : dark ? #ee9a9a : #ad2f3a;
+    out property <color> bar-red: contrast ? hc-fill : dark ? #cf6a6a : #b8404a;
+    out property <color> bar-yellow: contrast ? hc-fill : dark ? #c3a53c : #8d7311;
+    // у каждого вида памяти свой цвет: подкачка, кэш, и сколько обычно вернёт очистка
+    out property <color> swap: contrast ? hc-fill : dark ? #a583dd : #7f57c2;
+    out property <color> cache: contrast ? hc-fill : dark ? #36a7a0 : #157f79;
+    out property <color> gain: contrast ? hc-text : dark ? #58b374 : #2a8848;
     // щит UAC из Windows (ставит Rust); пусто — рисуем знак шрифтом
     in property <image> shield;
 

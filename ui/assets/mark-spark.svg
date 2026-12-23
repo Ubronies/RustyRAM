@@ -1,10 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
-  <rect x="0" y="0" width="16" height="16" rx="3.4" fill="#0078d7"/>
-  <rect x="2" y="5" width="12" height="6" rx="1.1" fill="#f3f3f3"/>
-  <rect x="4" y="7" width="2" height="2" rx="0.4" fill="#005a9e"/>
-  <rect x="10" y="7" width="2" height="2" rx="0.4" fill="#005a9e"/>
-  <rect x="3" y="12" width="4" height="1" rx="0.3" fill="#b3d7f3"/>
-  <rect x="9" y="12" width="4" height="1" rx="0.3" fill="#b3d7f3"/>
-  <rect x="12" y="1" width="1" height="3" rx="0.3" fill="#f3f3f3"/>
-  <rect x="11" y="2" width="3" height="1" rx="0.3" fill="#f3f3f3"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="64" y2="64"><stop offset="0" stop-color="#7cc7ff"/><stop offset="1" stop-color="#2f6fd6"/></linearGradient></defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#g)"/>
+  <rect x="9" y="21" width="46" height="25" rx="3" fill="#ffffff"/>
+  <rect x="7" y="30" width="5" height="6" rx="1.5" fill="url(#g)"/>
+  <rect x="52" y="30" width="5" height="6" rx="1.5" fill="url(#g)"/>
+  <rect x="17.5" y="26.5" width="7" height="14" rx="1.2" fill="url(#g)"/>
+  <rect x="28.5" y="26.5" width="7" height="14" rx="1.2" fill="url(#g)"/>
+  <rect x="39.5" y="26.5" width="7" height="14" rx="1.2" fill="url(#g)"/>
+  <rect x="13" y="46" width="17" height="5" rx="1" fill="#ffc83d"/>
+  <rect x="34" y="46" width="17" height="5" rx="1" fill="#ffc83d"/>
+  <rect x="48" y="4" width="4" height="12" rx="1.2" fill="#ffffff"/>
+  <rect x="44" y="8" width="12" height="4" rx="1.2" fill="#ffffff"/>
 </svg>

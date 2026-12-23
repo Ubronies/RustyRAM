@@ -151,7 +151,7 @@ mod tests {
                 w.global::<Theme>().set_dark(dark);
                 w.global::<Theme>().set_motion(false);
                 w.global::<Theme>().set_win10(winsys::is_win10());
-                tray::set_threshold(90);
+                tray::set_auto(90, "при 90 %".into());
                 let rows = tray::rows(limits);
                 let h = height(&rows);
                 w.set_rows(ModelRc::new(VecModel::from(rows)));

@@ -1,6 +1,7 @@
 target/
 dist/
 .superpowers/
+.impeccable/
 
 # Секреты — никогда в git (добавлено плагином «Порядок»)
 .env

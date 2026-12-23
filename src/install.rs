@@ -110,10 +110,18 @@ pub fn take_over() -> bool {
     match on_start(is_installed(), is_dev_build(), installed.as_deref(), env!("CARGO_PKG_VERSION")) {
         Start::Here => false,
         Start::RunInstalled => { cleanup_legacy(); launch(&installed_exe(), "").is_ok() }
+        // от установки этой версии уже отказались — работаем отсюда, кнопка есть в настройках
+        Start::Install { .. } if rustyram::settings::Settings::load().install_declined == env!("CARGO_PKG_VERSION") => false,
         Start::Install { first } => {
             crate::tray::ask_running_to_quit();
             match install_elevated().and_then(|exe| launch(&exe, if first { SETTINGS_ARG } else { "" })) {
                 Ok(()) => true,
+                Err(e) if e == NO_UAC => {
+                    let mut s = rustyram::settings::Settings::load();
+                    s.install_declined = env!("CARGO_PKG_VERSION").into();
+                    let _ = s.save();
+                    false
+                }
                 Err(e) => { message(&format!("Не удалось установить RustyRAM: {e}\n\nПрограмма продолжит работать из этой папки."), MB_OK | MB_ICONINFORMATION); false }
             }
         }
@@ -125,10 +133,13 @@ pub fn install_elevated() -> Result<PathBuf, String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     match winsys::run_elevated(&me, INSTALL_ARG) {
         Some(0) => { cleanup_legacy(); Ok(installed_exe()) }
-        None => Err("нужны права администратора, а в окне UAC отказались".into()),
+        None => Err(NO_UAC.into()),
         Some(_) => Err("подробности — в журнале службы".into()),
     }
 }
+
+/// В окне UAC ответили «Нет»: это выбор человека, а не ошибка.
+pub const NO_UAC: &str = "Windows не получила подтверждения";
 
 /// Новые байты exe — на место установленного. Занятый exe (работает служба или старая копия)
 /// перезаписать нельзя, но можно переименовать: этим и пользуется `update::swap_in`.

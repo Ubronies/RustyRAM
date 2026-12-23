@@ -1,5 +1,5 @@
 // Значки: один набор линейных SVG, цвет задаёт `colorize` по месту. mark — эмблема (планка памяти на синей плашке),
-// mark-spark — она же с искоркой после очистки, mark-squint — с прищуром, пока идёт очистка.
+// mark-spark — она же с искоркой, mark-20 — для шапки окна (по сетке 20 px), mark-20-busy — пока идёт очистка.
 export global Glyphs {
     out property <image> lock: @image-url("icons/lock.svg");
     out property <image> processes: @image-url("icons/processes.svg");
@@ -7,5 +7,6 @@ export global Glyphs {
     out property <image> search: @image-url("icons/search.svg");
     out property <image> mark: @image-url("assets/mark.svg");
     out property <image> mark-spark: @image-url("assets/mark-spark.svg");
-    out property <image> mark-squint: @image-url("assets/mark-squint.svg");
+    out property <image> mark-20: @image-url("assets/mark-20.svg");
+    out property <image> mark-20-busy: @image-url("assets/mark-20-busy.svg");
 }
