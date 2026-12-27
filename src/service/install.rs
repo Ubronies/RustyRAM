@@ -201,13 +201,14 @@ pub fn remove_program_files() -> Result<(), String> {
     Ok(())
 }
 
-/// Убрать папку после выхода всех, кто запущен из неё: cmd раз в секунду пробует удалить её, до 30 раз.
+/// Убрать папку после выхода всех, кто запущен из неё: cmd раз в секунду пробует удалить её, пока не выйдет (до 1000 раз):
+/// окно «RustyRAM удалён» держит exe, пока его не закроют. Удалилась — cmd сразу выходит, чтобы не стереть новую установку.
 pub fn remove_dir_later(dir: &Path) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let d = dir.display();
     let _ = std::process::Command::new("cmd")
-        .raw_arg(format!("/c for /l %i in (1,1,30) do @(ping -n 2 127.0.0.1 >nul & if exist \"{d}\" rmdir /s /q \"{d}\")"))
+        .raw_arg(format!("/c for /l %i in (1,1,1000) do @(ping -n 2 127.0.0.1 >nul & rmdir /s /q \"{d}\" 2>nul & if not exist \"{d}\" exit)"))
         .current_dir(std::env::temp_dir()).creation_flags(CREATE_NO_WINDOW).spawn();
 }
 
